@@ -1,6 +1,13 @@
 // 自动生成：拼音音节 -> 候选字（索引指向 kCnCodes，按常用度排序）
 #include <stdint.h>
 
+// C++ 的 const 全局变量默认是内部链接；先 extern 声明，定义才具有外部链接
+extern const uint16_t kPyGroupCount;
+extern const char kPySyllables[];
+extern const uint16_t kPyOff[];
+extern const uint16_t kPyCnt[];
+extern const uint16_t kPyChars[];
+
 const uint16_t kPyGroupCount = 400;
 
 // 每个音节固定 8 字节（NUL 结尾）

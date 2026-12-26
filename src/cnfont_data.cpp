@@ -1,6 +1,12 @@
 // 自动生成：GB2312 汉字 + 常用标点的 16x16 / 12x12 点阵字库（Noto Sans CJK SC Medium）
 #include <stdint.h>
 
+// C++ 的 const 全局变量默认是内部链接；先 extern 声明，定义才具有外部链接
+extern const uint16_t kCnCount;
+extern const uint16_t kCnCodes[];
+extern const uint8_t kCnGlyph16[];
+extern const uint8_t kCnGlyph12[];
+
 const uint16_t kCnCount = 6826;
 
 const uint16_t kCnCodes[] = {
