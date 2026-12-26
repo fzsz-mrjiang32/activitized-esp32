@@ -141,14 +141,11 @@ static void playOnline(MusicState* s, int idx) {
 
 static void drawTabs(Canvas& c, MView view) {
   bool loc = (view == MV_LOCAL);
-  // 左：本地
-  if (loc) c.fillRoundRect(4, 17, 92, 16, 4, 1);
-  else     c.drawRoundRect(4, 17, 92, 16, 4, 1);
-  txtCenter(c, 50, 29, "本地", TF_SMALL, loc ? 0 : 1);
-  // 右：在线
-  if (!loc) c.fillRoundRect(104, 17, 92, 16, 4, 1);
-  else       c.drawRoundRect(104, 17, 92, 16, 4, 1);
-  txtCenter(c, 150, 29, "在线音乐", TF_SMALL, loc ? 1 : 0);
+  txtCenter(c, 50, 29, "本地", TF_BODY);
+  txtCenter(c, 150, 29, "在线音乐", TF_BODY);
+  int ux = loc ? 50 : 150;
+  int uw = loc ? 26 : 50;
+  c.fillRoundRect(ux - uw / 2, 32, uw, 2, 1, 1);
 }
 
 static void drawOnline(Canvas& c, MusicState* s) {
@@ -200,7 +197,7 @@ static void drawOnline(Canvas& c, MusicState* s) {
     int y = ML_Y0 + i * ML_RH;
     if (idx == 0) {
       // 搜索框行
-      c.drawRoundRect(6, y + 1, 184, ML_RH - 4, 5, 1);
+      c.drawRoundRect(5, y + 1, 190, ML_RH - 4, 5, 1);
       String kw = "搜索: " + s->keyword;
       kw = txtEllipsize(c, kw, 172, TF_SMALL);
       txtDraw(c, 14, y + 16, kw.c_str(), TF_SMALL);
@@ -208,8 +205,8 @@ static void drawOnline(Canvas& c, MusicState* s) {
     }
     int si = idx - 1;
     bool cur = (info.state != MUSIC_IDLE && info.stream && si == s->curOnline);
-    if (cur) c.fillRoundRect(6, y, 184, ML_RH - 2, 4, 1);
-    uint8_t tc = cur ? 0 : 1;
+    if (cur) c.drawRoundRect(5, y + 1, 190, ML_RH - 4, 5, 1);
+    uint8_t tc = 1;
     String line = s->songs[si].name;
     if (s->songs[si].artist.length()) line += " - " + s->songs[si].artist;
     line = txtEllipsize(c, line, 178, TF_SMALL);
@@ -224,7 +221,7 @@ static void drawOnline(Canvas& c, MusicState* s) {
     int ty = ML_Y0 + (ML_ROWS * ML_RH - th) * s->firstO / (maxFirst > 0 ? maxFirst : 1);
     c.fillRect(196, ty, 3, th, 1);
   }
-  txtCenter(c, SCR_W / 2, 192, "点按播放  点顶部搜索  BOOT/PWR 滚动", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 192, "点按播放  顶部搜索  BOOT滚动", TF_SMALL);
 }
 
 static void drawLocal(Canvas& c, MusicState* s) {
@@ -248,8 +245,8 @@ static void drawLocal(Canvas& c, MusicState* s) {
     int y = ML_Y0 + i * ML_RH;
     bool cur = (info.state != MUSIC_IDLE && !info.stream &&
                 String(info.path) == s->tracks[idx]);
-    if (cur) c.fillRoundRect(6, y, 184, ML_RH - 2, 4, 1);
-    uint8_t tc = cur ? 0 : 1;
+    if (cur) c.drawRoundRect(5, y + 1, 190, ML_RH - 4, 5, 1);
+    uint8_t tc = 1;
     String nm = txtEllipsize(c, prettyName(s->tracks[idx]), 176, TF_BODY);
     txtDraw(c, 10, y + 17, nm.c_str(), TF_BODY, tc);
   }
@@ -261,7 +258,7 @@ static void drawLocal(Canvas& c, MusicState* s) {
     int ty = ML_Y0 + (ML_ROWS * ML_RH - th) * s->firstL / (maxFirst > 0 ? maxFirst : 1);
     c.fillRect(196, ty, 3, th, 1);
   }
-  txtCenter(c, SCR_W / 2, 192, "点按播放  BOOT/PWR 滚动  点顶部切在线", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 192, "点按播放  顶部切换  BOOT滚动", TF_SMALL);
 }
 
 static void drawPlayer(Canvas& c, MusicState* s) {
@@ -276,46 +273,42 @@ static void drawPlayer(Canvas& c, MusicState* s) {
   } else {
     title = "未播放";
   }
-  title = txtEllipsize(c, title, 188, TF_BODY);
-  txtCenter(c, SCR_W / 2, 36, title.c_str(), TF_BODY);
+  title = txtEllipsize(c, title, 184, TF_BODY);
+  txtCenter(c, SCR_W / 2, 34, title.c_str(), TF_BODY);
 
-  // 进度条
-  const int px = 12, py = 42, pw = 176, ph = 8;
-  c.drawRoundRect(px, py, pw, ph, 3, 1);
+  // 细进度条
+  const int px = 14, py = 42, pw = 172, ph = 5;
+  c.drawRoundRect(px, py, pw, ph, 2, 1);
   uint32_t total = info.totalMs;
   uint32_t elapsed = info.elapsedMs;
   if (total > 0) {
     if (elapsed > total) elapsed = total;
     int fill = (int)((uint64_t)(pw - 4) * elapsed / total);
-    if (fill > 0) c.fillRect(px + 2, py + 2, fill, ph - 4, 1);
+    if (fill > 0) c.fillRoundRect(px + 2, py + 2, fill, ph - 4, 1, 1);
   }
   String tPos = fmtTime(elapsed / 1000);
   String tDur = total > 0 ? fmtTime(total / 1000) : String("--:--");
-  txtDraw(c, px, 64, tPos.c_str(), TF_SMALL);
-  txtRight(c, px + pw, 64, tDur.c_str(), TF_SMALL);
+  txtDraw(c, px, 62, tPos.c_str(), TF_SMALL);
+  txtRight(c, px + pw, 62, tDur.c_str(), TF_SMALL);
 
-  // 控制按钮
-  c.drawRoundRect(14, 72, 40, 34, 5, 1);
-  txtCenter(c, 34, 94, "|<", TF_MID);
-  c.fillRoundRect(68, 70, 64, 38, 6, 1);
-  if (info.state == MUSIC_PLAYING) {
-    c.fillRect(90, 80, 6, 18, 0);
-    c.fillRect(104, 80, 6, 18, 0);
-  } else {
-    c.fillTriangle(91, 78, 91, 100, 112, 89, 0);
-  }
-  c.drawRoundRect(146, 72, 40, 34, 5, 1);
-  txtCenter(c, 166, 94, ">|", TF_MID);
+  // 播放控制：上一首 / 圆形描边播放键 / 下一首
+  bool playing = (info.state == MUSIC_PLAYING);
+  uiIcon(c, IC_PREV, 46, 92, 1);
+  c.drawCircle(100, 92, 24, 1);
+  uiIcon(c, playing ? IC_PAUSE : IC_PLAY, 100, 92, 1);
+  uiIcon(c, IC_NEXT, 154, 92, 1);
 
-  // 音量
-  c.drawRoundRect(12, 114, 34, 24, 4, 1);
-  txtCenter(c, 29, 131, "-", TF_MID);
-  const int vx = 54, vy = 121, vw = 92, vh = 10;
-  c.drawRect(vx, vy, vw, vh, 1);
+  // 音量：圆形 - / + 与细滑杆 + 圆滑块
+  c.drawCircle(26, 130, 12, 1);
+  c.fillRect(20, 129, 12, 2, 1);
+  c.drawCircle(174, 130, 12, 1);
+  c.fillRect(168, 129, 12, 2, 1);
+  c.fillRect(173, 124, 2, 12, 1);
+  const int vx = 52, vy = 130, vw = 96;
+  c.drawRoundRect(vx, vy - 3, vw, 7, 3, 1);
   int vf = (vw - 4) * info.volume / 100;
-  if (vf > 0) c.fillRect(vx + 2, vy + 2, vf, vh - 4, 1);
-  c.drawRoundRect(154, 114, 34, 24, 4, 1);
-  txtCenter(c, 171, 131, "+", TF_MID);
+  if (vf > 0) c.fillRect(vx + 2, vy - 1, vf, 3, 1);
+  c.fillCircle(vx + 2 + vf, vy, 5, 1);
 
   // 状态文字
   char st[72];
@@ -332,12 +325,9 @@ static void drawPlayer(Canvas& c, MusicState* s) {
     snprintf(st, sizeof(st), "已停止  音量 %u%%", info.volume);
   }
   String sts = txtEllipsize(c, String(st), 190, TF_SMALL);
-  txtCenter(c, SCR_W / 2, 152, sts.c_str(), TF_SMALL);
+  txtCenter(c, SCR_W / 2, 164, sts.c_str(), TF_SMALL);
 
-  // 返回列表
-  c.drawRoundRect(62, 160, 76, 20, 4, 1);
-  txtCenter(c, SCR_W / 2, 174, "返回列表", TF_SMALL);
-  txtCenter(c, SCR_W / 2, 194, "2xBOOT 返回", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 188, "点按空白处返回列表", TF_SMALL);
 }
 
 static void musicDraw(void* p, Canvas& c) {

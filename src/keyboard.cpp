@@ -343,8 +343,8 @@ void SoftKeyboard::draw(Canvas& c) const {
         pyCandidateUtf8(_candGrp, ci, utf);
         int x = 4 + i * 24;
         bool sel = (ci == _candIdx);
-        if (sel) c.fillRoundRect(x, 33, 22, 15, 3, 1);
-        txtCenter(c, x + 11, 46, utf, TF_BODY, sel ? 0 : 1);
+        if (sel) c.fillRoundRect(x, 32, 22, 17, 3, 1);
+        txtCenter(c, x + 11, 47, utf, TF_BODY, sel ? 0 : 1);
       }
     }
   }

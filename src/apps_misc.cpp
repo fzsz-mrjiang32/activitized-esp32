@@ -27,17 +27,15 @@ static void clockDraw(void*, Canvas& c) {
            t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, wd[t.tm_wday % 7]);
 
   c.fillScreen(0);
-  // 极简大时间
-  txtCenter(c, SCR_W / 2, 102, hm, TF_HUGE);
-  c.drawLine(56, 114, 144, 114, 1);
+  // 极简大时间 + 日期 + 状态摘要
+  txtCenter(c, SCR_W / 2, 100, hm, TF_HUGE);
   String ds = txtEllipsize(c, String(date), 184, TF_BODY);
-  txtCenter(c, SCR_W / 2, 140, ds.c_str(), TF_BODY);
+  txtCenter(c, SCR_W / 2, 134, ds.c_str(), TF_BODY);
 
-  // 电量与网络摘要
   char st[40];
-  snprintf(st, sizeof(st), "电量 %u%%  %s", (unsigned)powerBatteryPercent(),
+  snprintf(st, sizeof(st), "电量 %u%%   %s", (unsigned)powerBatteryPercent(),
            powerCharging() ? "充电中" : (netConnected() ? "WiFi 已连接" : "离线"));
-  txtCenter(c, SCR_W / 2, 174, st, TF_SMALL);
+  txtCenter(c, SCR_W / 2, 176, st, TF_SMALL);
 }
 
 static bool clockEvent(void* s, const Event& e) {
@@ -79,15 +77,13 @@ static void swDraw(void* p, Canvas& c) {
   c.fillScreen(0);
   txtCenter(c, SCR_W / 2, 86, buf, TF_HUGE);
 
-  // 两个大按钮
-  bool filled = s->running;
-  c.fillRoundRect(12, 106, 84, 38, 5, filled ? 1 : 0);
-  c.drawRoundRect(12, 106, 84, 38, 5, 1);
-  txtCenter(c, 54, 131, s->running ? "暂停" : "开始", TF_BODY, filled ? 0 : 1);
-  c.drawRoundRect(104, 106, 84, 38, 5, 1);
-  txtCenter(c, 146, 131, "重置", TF_BODY);
+  // 两个描边按钮（避免大面积黑色填充造成残影）
+  c.drawRoundRect(12, 106, 84, 38, 8, 1);
+  txtCenter(c, 54, 130, s->running ? "暂停" : "开始", TF_MID);
+  c.drawRoundRect(104, 106, 84, 38, 8, 1);
+  txtCenter(c, 146, 130, "重置", TF_BODY);
 
-  txtCenter(c, SCR_W / 2, 170, "BOOT 开始/暂停   2xBOOT 返回", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 170, "BOOT 开始/暂停  2xBOOT 返回", TF_SMALL);
 }
 
 static void* swCreate() { return new SwState(); }
@@ -175,7 +171,7 @@ static void battDraw(void* p, Canvas& c) {
   } else {
     txtCenter(c, SCR_W / 2, 158, "使用电池", TF_BODY);
   }
-  txtCenter(c, SCR_W / 2, 180, "电量按锂电 OCV 曲线估算，已做滤波防跳变", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 180, "电量按 OCV 曲线估算，已滤波", TF_SMALL);
   txtCenter(c, SCR_W / 2, 196, "BOOT 刷新   2xBOOT 返回", TF_SMALL);
 }
 
@@ -212,8 +208,8 @@ static void powerDraw(void*, Canvas& c) {
   c.fillScreen(0);
   txtCenter(c, SCR_W / 2, 52, "长按 PWR 键 1.5 秒", TF_BODY);
   txtCenter(c, SCR_W / 2, 74, "即可关机", TF_BODY);
-  c.fillRoundRect(38, 96, 124, 44, 6, 1);
-  txtCenter(c, SCR_W / 2, 124, "立即关机", TF_BODY, 0);
+  c.drawRoundRect(38, 96, 124, 44, 10, 1);
+  txtCenter(c, SCR_W / 2, 123, "立即关机", TF_BODY);
   txtCenter(c, SCR_W / 2, 166, "点击上方按钮也可关机", TF_SMALL);
 }
 
@@ -289,7 +285,7 @@ static void aboutDraw(void* p, Canvas& c) {
     s->wrapped = true;
   }
   s->view.draw(c, 8, 18, 184, 168, 15, TF_SMALL);
-  txtCenter(c, SCR_W / 2, 197, "BOOT/PWR 翻页   2xBOOT 返回", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 197, "BOOT/PWR翻页  2xBOOT返回", TF_SMALL);
 }
 
 static bool aboutEvent(void* p, const Event& e) {

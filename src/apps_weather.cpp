@@ -37,6 +37,16 @@ struct WeatherState {
   String kbCity;
 };
 
+static uint8_t wmoIcon(int code) {
+  if (code == 0 || code == 1) return IC_SUN;
+  if (code == 2 || code == 3) return IC_CLOUD;
+  if (code == 45 || code == 48) return IC_FOG;
+  if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82)) return IC_RAIN;
+  if ((code >= 71 && code <= 77) || code == 85 || code == 86) return IC_SNOW;
+  if (code >= 95) return IC_THUNDER;
+  return IC_CLOUD;
+}
+
 static const char* wmoDesc(int c) {
   switch (c) {
     case 0: return "晴";
@@ -269,37 +279,39 @@ static void drawWeatherMain(WeatherState* s, Canvas& c) {
     txtRight(c, SCR_W - 6, 29, up.c_str(), TF_SMALL);
   }
 
-  // 图标 + 大温度
-  uiIcon(c, IC_WEATHER, 38, 68, 20, 1);
+  // 图标 + 大温度（度数用小空心圆，避免点阵大字库缺 ° 显得突兀）
+  uiIcon(c, wmoIcon(s->code), 38, 64, 1);
   char tbuf[16];
-  snprintf(tbuf, sizeof(tbuf), "%d°", (int)lroundf(s->temp));
-  txtCenter(c, 126, 78, tbuf, TF_HUGE);
+  snprintf(tbuf, sizeof(tbuf), "%d", (int)lroundf(s->temp));
+  int16_t tw = txtWidth(c, tbuf, TF_HUGE);
+  int16_t ttx = 128 - (tw + 10) / 2;
+  txtDraw(c, ttx, 74, tbuf, TF_HUGE);
+  c.drawCircle(ttx + tw + 5, 51, 3, 1);
 
   // 天气描述
-  txtCenter(c, SCR_W / 2, 100, wmoDesc(s->code), TF_BODY);
+  txtCenter(c, SCR_W / 2, 97, wmoDesc(s->code), TF_BODY);
 
   // 详情
   char l1[48], l2[48];
   snprintf(l1, sizeof(l1), "体感 %d°   湿度 %d%%", (int)lroundf(s->feels), (int)lroundf(s->humidity));
   snprintf(l2, sizeof(l2), "风速 %.0f km/h", (double)s->wind);
-  txtCenter(c, SCR_W / 2, 117, l1, TF_SMALL);
-  txtCenter(c, SCR_W / 2, 130, l2, TF_SMALL);
+  txtCenter(c, SCR_W / 2, 115, l1, TF_SMALL);
+  txtCenter(c, SCR_W / 2, 129, l2, TF_SMALL);
 
   // 三天预报卡片
   static const char* kDays[3] = {"今天", "明天", "后天"};
   for (int i = 0; i < 3 && i < s->dayCount; i++) {
     int x = 4 + i * 64;
-    int y = 138;
-    int w = 60, h = 50;
-    c.drawRoundRect(x, y, w, h, 4, 1);
-    txtCenter(c, x + w / 2, y + 12, kDays[i], TF_SMALL);
+    int y = 140;
+    int w = 60, h = 52;
+    c.drawRoundRect(x, y, w, h, 6, 1);
+    txtCenter(c, x + w / 2, y + 14, kDays[i], TF_SMALL);
     String d = txtEllipsize(c, wmoDesc(s->days[i].code), w - 6, TF_SMALL);
-    txtCenter(c, x + w / 2, y + 25, d.c_str(), TF_SMALL);
+    txtCenter(c, x + w / 2, y + 27, d.c_str(), TF_SMALL);
     char tb[24];
     snprintf(tb, sizeof(tb), "%d/%d°", (int)lroundf(s->days[i].tmax), (int)lroundf(s->days[i].tmin));
-    txtCenter(c, x + w / 2, y + 43, tb, TF_BODY);
+    txtCenter(c, x + w / 2, y + 46, tb, TF_BODY);
   }
-  txtCenter(c, SCR_W / 2, 197, "点城市改名  点空白刷新", TF_SMALL);
 }
 
 static void weatherDraw(void* p, Canvas& c) {

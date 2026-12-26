@@ -114,13 +114,9 @@ static void authDrawPin(AuthState* s, Canvas& c) {
     int r = i / 3, col = i % 3;
     int x = PK_X0 + col * (PK_W + PK_GX), y = PK_Y0 + r * (PK_H + PK_GY);
     bool digit = !(i == 9 || i == 11);
-    if (digit) {
-      c.fillRoundRect(x, y, PK_W, PK_H, 4, 1);
-      txtCenter(c, x + PK_W / 2, y + 15, labels[i], TF_BODY, 0);
-    } else {
-      c.drawRoundRect(x, y, PK_W, PK_H, 4, 1);
-      txtCenter(c, x + PK_W / 2, y + 14, labels[i], TF_SMALL);
-    }
+    c.drawRoundRect(x, y, PK_W, PK_H, 5, 1);
+    if (digit) txtCenter(c, x + PK_W / 2, y + 15, labels[i], TF_BODY);
+    else       txtCenter(c, x + PK_W / 2, y + 14, labels[i], TF_SMALL);
   }
 }
 

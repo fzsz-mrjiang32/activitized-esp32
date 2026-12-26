@@ -3,14 +3,14 @@
 #include "canvas.h"
 #include <vector>
 
-// 统一文字样式：小字用 6x8 ASCII + 12px 汉字；正文用 FreeSans9pt + 16px 汉字
+// 统一文字样式（点阵字体）：小字 Noto Sans 13px + 12px 汉字；正文 Noto Sans 17px + 16px 汉字
 enum TextFont : uint8_t {
-  TF_SMALL = 0,   // 6x8 + 汉字12
-  TF_BODY,        // FreeSans9pt + 汉字16
-  TF_MID,         // FreeSans12pt + 汉字16
-  TF_BOLD,        // FreeSansBold12pt + 汉字16
-  TF_LARGE,       // FreeSansBold18pt + 汉字16
-  TF_HUGE         // FreeSansBold24pt + 汉字16
+  TF_SMALL = 0,   // Noto Sans 13px + 汉字12
+  TF_BODY,        // Noto Sans 17px + 汉字16
+  TF_MID,         // Noto Sans Bold 17px + 汉字16（强调）
+  TF_BOLD,        // 同 TF_MID
+  TF_LARGE,       // Noto Sans Bold 25px + 汉字16
+  TF_HUGE         // JetBrains Mono Bold 40px（时间/大数字）
 };
 
 // 所有函数 baseline 为文字基线（小字即底部 y）

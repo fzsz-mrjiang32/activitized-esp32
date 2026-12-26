@@ -1,141 +1,109 @@
 #include "text.h"
 #include "cnfont.h"
-#include <Fonts/FreeSans9pt7b.h>
-#include <Fonts/FreeSans12pt7b.h>
-#include <Fonts/FreeSansBold12pt7b.h>
-#include <Fonts/FreeSansBold18pt7b.h>
-#include <Fonts/FreeSansBold24pt7b.h>
+#include "bmfont.h"
 
-static const GFXfont* fontFor(TextFont f) {
+// 字体方案：
+//   小字  = Noto Sans 13px 点阵 + 12x12 汉字
+//   正文  = Noto Sans 17px 点阵 + 16x16 汉字
+//   强调  = Noto Sans Bold 17px 点阵 + 16x16 汉字
+//   大号  = Noto Sans Bold 25px 点阵 + 16x16 汉字
+//   超大  = JetBrains Mono Bold 40px（数字/时间，等宽不跳动）
+// 所有点阵字都直接写像素，不依赖 Adafruit GFX 字体，测量时不会误画内容。
+
+struct Face {
+  const BmFont* bm;
+  uint8_t cjkW;
+  bool cjkSmall;
+  uint8_t lineH;
+};
+
+static Face faceOf(TextFont f) {
   switch (f) {
-    case TF_BODY:  return &FreeSans9pt7b;
-    case TF_MID:   return &FreeSans12pt7b;
-    case TF_BOLD:  return &FreeSansBold12pt7b;
-    case TF_LARGE: return &FreeSansBold18pt7b;
-    case TF_HUGE:  return &FreeSansBold24pt7b;
-    default:       return nullptr;
+    case TF_SMALL: return {&kFont12, 12, true, 13};
+    case TF_BODY:  return {&kFont16, 16, false, 17};
+    case TF_MID:
+    case TF_BOLD:  return {&kFont16b, 16, false, 17};
+    case TF_LARGE: return {&kFont24b, 16, false, 26};
+    default:       return {&kFont40, 16, false, 43};
   }
 }
 
-static bool isSmall(TextFont f) { return f == TF_SMALL; }
-static int16_t cjkW(TextFont f) { return isSmall(f) ? 12 : 16; }
-
-int16_t txtHeight(TextFont f) {
-  switch (f) {
-    case TF_SMALL: return 12;
-    case TF_BODY:  return 16;
-    case TF_MID:   return 17;
-    case TF_BOLD:  return 17;
-    case TF_LARGE: return 24;
-    case TF_HUGE:  return 30;
-  }
-  return 16;
+static const uint8_t* bmGlyph(const BmFont& f, uint8_t ch, uint8_t& adv) {
+  adv = 0;
+  if (ch < f.first || ch >= (int)f.first + (int)f.count) return nullptr;
+  int idx = ch - f.first;
+  adv = f.adv[idx];
+  return f.bits + (uint32_t)idx * f.px * f.stride;
 }
 
-static void setupAscii(Canvas& c, TextFont f, uint8_t color) {
-  c.setTextColor(color);
-  if (isSmall(f)) {
-    c.setFont((const GFXfont*)nullptr);
-    c.setTextSize(1);
-  } else {
-    c.setFont(fontFor(f));
-    c.setTextSize(1);
+static void drawGlyph(Canvas& c, const BmFont& bm, const uint8_t* p,
+                      int16_t x, int16_t top, uint8_t adv, uint8_t color) {
+  for (int ry = 0; ry < bm.px; ry++) {
+    const uint8_t* row = p + (uint32_t)ry * bm.stride;
+    for (int rx = 0; rx < adv; rx++) {
+      if (row[rx >> 3] & (0x80 >> (rx & 7))) c.drawPixel(x + rx, top + ry, color);
+    }
   }
 }
 
-// 测量一段 ASCII 文本的 advance 宽度
-static int16_t asciiAdvance(Canvas& c, const char* run, TextFont f) {
-  if (!run || !run[0]) return 0;
-  setupAscii(c, f, 1);
-  c.setCursor(0, 100);
-  c.print(run);
-  int16_t x = c.getCursorX();
-  return x > 0 ? x : 0;
-}
+int16_t txtHeight(TextFont f) { return faceOf(f).lineH; }
 
-int16_t txtCharWidth(Canvas& c, uint32_t cp, TextFont f) {
+int16_t txtCharWidth(Canvas&, uint32_t cp, TextFont f) {
+  Face fc = faceOf(f);
+  uint8_t adv = 0;
   if (cp < 0x80) {
-    char one[2] = {(char)cp, 0};
-    return asciiAdvance(c, one, f);
+    bmGlyph(*fc.bm, (uint8_t)cp, adv);
+    return adv;
   }
-  if (cnFindGlyph(cp) >= 0) return cjkW(f);
-  return asciiAdvance(c, "?", f);
+  if (cnFindGlyph(cp) >= 0) return fc.cjkW;
+  bmGlyph(*fc.bm, '?', adv);
+  return adv;
 }
 
 int16_t txtWidth(Canvas& c, const char* s, TextFont f) {
   if (!s) return 0;
   int16_t w = 0;
-  char run[48];
-  int rl = 0;
-  auto flush = [&]() {
-    if (rl > 0) {
-      run[rl] = 0;
-      w += asciiAdvance(c, run, f);
-      rl = 0;
-    }
-  };
   while (*s) {
     uint32_t cp;
     int k = utf8Next(s, cp);
     if (k <= 0) break;
-    if (cp < 0x80) {
-      if (rl >= (int)sizeof(run) - 1) flush();
-      run[rl++] = (char)cp;
-    } else {
-      flush();
-      int16_t idx = cnFindGlyph(cp);
-      if (idx >= 0) w += cjkW(f);
-      else w += asciiAdvance(c, "?", f);
-    }
+    w += txtCharWidth(c, cp, f);
     s += k;
   }
-  flush();
   return w;
 }
 
 void txtDraw(Canvas& c, int16_t x, int16_t baseline, const char* s, TextFont f, uint8_t color) {
   if (!s) return;
+  Face fc = faceOf(f);
+  const BmFont& bm = *fc.bm;
   int16_t cx = x;
-  char run[48];
-  int rl = 0;
-  auto flush = [&]() {
-    if (rl > 0) {
-      run[rl] = 0;
-      setupAscii(c, f, color);
-      if (isSmall(f)) c.setCursor(cx, baseline - 7);
-      else            c.setCursor(cx, baseline);
-      c.print(run);
-      cx = c.getCursorX();
-      rl = 0;
-    }
-  };
+  int16_t top = baseline - (int16_t)bm.ascent;
   while (*s) {
     uint32_t cp;
     int k = utf8Next(s, cp);
     if (k <= 0) break;
     if (cp < 0x80) {
-      if (rl >= (int)sizeof(run) - 1) flush();
-      run[rl++] = (char)cp;
+      uint8_t adv = 0;
+      const uint8_t* p = bmGlyph(bm, (uint8_t)cp, adv);
+      if (!p && cp != ' ') p = bmGlyph(bm, '?', adv);
+      if (p) drawGlyph(c, bm, p, cx, top, adv, color);
+      cx += adv;
     } else {
-      flush();
       int16_t idx = cnFindGlyph(cp);
       if (idx >= 0) {
-        bool sm = isSmall(f);
-        int16_t top = baseline - (sm ? 11 : 15);
-        cnDrawGlyph(c, idx, cx, top, color, sm);
-        cx += sm ? 12 : 16;
+        int16_t ctop = baseline - (fc.cjkSmall ? 11 : 15);
+        cnDrawGlyph(c, idx, cx, ctop, color, fc.cjkSmall);
+        cx += fc.cjkW;
       } else {
-        setupAscii(c, f, color);
-        if (isSmall(f)) c.setCursor(cx, baseline - 7);
-        else            c.setCursor(cx, baseline);
-        c.print('?');
-        cx = c.getCursorX();
+        uint8_t adv = 0;
+        const uint8_t* p = bmGlyph(bm, '?', adv);
+        if (p) drawGlyph(c, bm, p, cx, top, adv, color);
+        cx += adv;
       }
     }
     s += k;
   }
-  flush();
-  setupAscii(c, f, 1);
 }
 
 void txtCenter(Canvas& c, int16_t cx, int16_t baseline, const char* s, TextFont f, uint8_t color) {
@@ -163,10 +131,8 @@ String txtEllipsize(Canvas& c, const String& s, int16_t maxW, TextFont f) {
 
 String txtTailFit(Canvas& c, const String& s, int16_t maxW, TextFont f) {
   if (txtWidth(c, s.c_str(), f) <= maxW) return s;
-  // 从尾部逐步保留
   String t = s;
   while (t.length() > 0) {
-    int i = 0;
     uint32_t cp;
     int k = utf8Next(t.c_str(), cp);
     if (k <= 0) break;
@@ -181,7 +147,7 @@ void txtWrap(Canvas& c, const String& text, int16_t maxW, TextFont f,
   lines.clear();
   String cur;
   int16_t curW = 0;
-  int lastSpace = -1;   // cur 中最后一个空格的下标
+  int lastSpace = -1;
   int n = (int)text.length();
   int pos = 0;
   while (pos < n) {
@@ -199,7 +165,6 @@ void txtWrap(Canvas& c, const String& text, int16_t maxW, TextFont f,
     }
     int16_t cw = txtCharWidth(c, cp, f);
     if (cur.length() > 0 && curW + cw > maxW) {
-      // 优先在最近的空格处断行
       if (lastSpace > 0 && cp != ' ') {
         String head = cur.substring(0, lastSpace);
         String tail = cur.substring(lastSpace + 1);

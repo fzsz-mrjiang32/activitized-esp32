@@ -2,7 +2,7 @@
 #include "ui.h"
 #include "config.h"
 
-// 2x2 分页 Launcher：每页 4 个应用。黑色圆角 64px 图标块 + 下方标签 + 底部页码点。
+// 极简 3x3 分页 Launcher：白底 + 40px 线性图标 + 中文标签 + 底部页码胶囊
 struct LauncherItem {
   const App* app;
   uint8_t icon;
@@ -27,11 +27,15 @@ static const LauncherItem kItems[] = {
   {&powerApp,     IC_POWER,     "电源"},
 };
 static const int kItemCount = (int)(sizeof(kItems) / sizeof(kItems[0]));
-static const int PER_PAGE = 4;
-static const int PAGE_COUNT = (kItemCount + PER_PAGE - 1) / PER_PAGE;   // 4
+static const int COLS = 3, ROWS = 3;
+static const int PER_PAGE = COLS * ROWS;                          // 9
+static const int PAGE_COUNT = (kItemCount + PER_PAGE - 1) / PER_PAGE;  // 2
 
-static const int MX = 6, MY = 17, CELL_W = 92, CELL_H = 82, GAP = 4;
-static const int TILE = 64;
+// 网格几何
+static const int GRID_X = 4, GRID_Y = 17;
+static const int CELL_W = 64, CELL_H = 56;
+static const int ICON_CY_OFF = 19;    // 图标中心相对单元格顶部的偏移
+static const int LABEL_BASE = 52;     // 标签基线相对单元格顶部的偏移
 
 static int s_page = 0;
 
@@ -42,22 +46,19 @@ static void launcherDraw(void*, Canvas& c) {
     int idx = base + k;
     if (idx >= kItemCount) break;
     const LauncherItem& it = kItems[idx];
-    int col = k % 2, row = k / 2;
-    int x = MX + col * (CELL_W + GAP);
-    int y = MY + row * (CELL_H + GAP);
-    int tx = x + (CELL_W - TILE) / 2;
-    int ty = y + 2;
-    c.fillRoundRect(tx, ty, TILE, TILE, 10, 1);
-    uiIcon(c, it.icon, tx + TILE / 2, ty + TILE / 2, 22, 0);
-    txtCenter(c, x + CELL_W / 2, y + 80, it.label, TF_SMALL, 1);
+    int col = k % COLS, row = k / COLS;
+    int cx = GRID_X + col * CELL_W + CELL_W / 2;
+    int cy = GRID_Y + row * CELL_H;
+    uiIcon(c, it.icon, cx, cy + ICON_CY_OFF);
+    txtCenter(c, cx, cy + LABEL_BASE, it.label, TF_SMALL);
   }
-  // 页码圆点
-  int dotY = 194;
-  int startX = SCR_W / 2 - (PAGE_COUNT - 1) * 6;
+  // 页码：激活页为短胶囊，其余为圆点
+  int midX = SCR_W / 2;
+  int y = 194;
   for (int i = 0; i < PAGE_COUNT; i++) {
-    int dx = startX + i * 12;
-    if (i == s_page) c.fillCircle(dx, dotY, 2, 1);
-    else             c.drawCircle(dx, dotY, 2, 1);
+    int dx = midX + (i * 14) - ((PAGE_COUNT - 1) * 7);
+    if (i == s_page) c.fillRoundRect(dx - 5, y - 2, 10, 4, 2, 1);
+    else             c.drawCircle(dx, y, 2, 1);
   }
 }
 
@@ -79,20 +80,18 @@ static bool launcherEvent(void*, const Event& e) {
     return true;
   }
   if (e.type != Event::TAP) return false;
-  if (e.y >= 187) {
+  // 底部页码区：左半上一页 / 右半下一页
+  if (e.y >= 190) {
     if (e.x < SCR_W / 2) launcherSetPage(s_page - 1);
     else                 launcherSetPage(s_page + 1);
     return true;
   }
-  if (e.y < MY) return false;
-  int col = (e.x - MX) / (CELL_W + GAP);
-  int row = (e.y - MY) / (CELL_H + GAP);
-  if (col < 0 || col >= 2 || row < 0 || row >= 2) return false;
-  int cx = MX + col * (CELL_W + GAP);
-  int cy = MY + row * (CELL_H + GAP);
-  if (e.x >= cx + CELL_W || e.y >= cy + CELL_H) return false;
-  int idx = s_page * PER_PAGE + row * 2 + col;
-  if (idx < 0 || idx >= kItemCount) return false;
+  if (e.y < GRID_Y || e.y >= GRID_Y + ROWS * CELL_H) return false;
+  int col = (e.x - GRID_X) / CELL_W;
+  int row = (e.y - GRID_Y) / CELL_H;
+  if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return false;
+  int idx = s_page * PER_PAGE + row * COLS + col;
+  if (idx >= kItemCount) return false;
   mgr.push(kItems[idx].app);
   return true;
 }

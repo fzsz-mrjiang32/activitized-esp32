@@ -14,13 +14,19 @@ const char* appDisplayName(const char* key);
 void uiStatusBar(Canvas& c);
 uint32_t uiStatusSignature();
 
-// 矢量图标（按 24x24 归一化并整体缩放，修复不同尺寸下的比例问题）
+// 点阵图标（Tabler Icons 40x40，见 icons_data.cpp）；顺序与 icons.h 生成表一致
 enum IconKind : uint8_t {
-  IC_AUTH, IC_CLOCK, IC_FILES, IC_MUSIC, IC_WIFI, IC_SYNC, IC_READER, IC_NOTES,
-  IC_CALC, IC_STOPWATCH, IC_BATTERY, IC_SETTINGS, IC_ABOUT, IC_POWER,
-  IC_WEATHER, IC_EMPTY
+  IC_AUTH, IC_CLOCK, IC_WEATHER, IC_MUSIC, IC_FILES, IC_NOTES, IC_READER,
+  IC_CALC, IC_STOPWATCH, IC_BATTERY, IC_WIFI, IC_SYNC, IC_SETTINGS,
+  IC_ABOUT, IC_POWER,
+  // 天气状况
+  IC_SUN, IC_CLOUD, IC_RAIN, IC_SNOW, IC_FOG, IC_THUNDER, IC_MOON,
+  // 媒体控制
+  IC_PREV, IC_NEXT, IC_PLAY, IC_PAUSE, IC_SEARCH, IC_DISC,
+  IC_COUNT
 };
-void uiIcon(Canvas& c, uint8_t kind, int16_t cx, int16_t cy, int16_t r = 12, uint8_t color = 1);
+// 以 (cx, cy) 为中心绘制 40x40 图标；color=1 黑图标，color=0 反白
+void uiIcon(Canvas& c, uint8_t kind, int16_t cx, int16_t cy, uint8_t color = 1);
 
 // 卡片 / 进度条 / 复选
 void uiCard(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, bool filled = false);

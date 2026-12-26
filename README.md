@@ -5,9 +5,9 @@ PCF85063 RTC，ES8311 音频，SDMMC 1-bit SD 卡）。
 
 ## 功能
 
-- **2×2 分页 Launcher**：64px 黑底圆角矢量图标，4 页共 15 个应用；左右滑动 / BOOT 单击下一页、PWR 短按上一页。
+- **3×3 分页 Launcher**：白底 40px Tabler 线性图标（无黑底，残影更少），2 页共 15 个应用；左右滑动 / BOOT 单击下一页、PWR 短按上一页。
 - **紧凑状态栏（14px）**：左时间、居中当前 App 中文名、右 WiFi 4 格信号 + 电池（充电显示闪电）。
-- **中文界面 + UTF-8 字库**：内置 6826 个汉字的 16×16 / 12×12 点阵，所有界面中文化。
+- **中文界面 + 统一字体**：内置 6826 个汉字的 16×16 / 12×12 点阵，英文/数字用 Noto Sans 13/17px 点阵、时间用 JetBrains Mono 40px 点阵，全部界面中文化。
 - **软键盘**：支持英文 QWERTY / 大写 / 数字 / 符号 / **中文拼音输入**（400 音节，候选条按常用度排序）。
   不直接点小键；滑动或点击四向移动高亮，点**画面中央**确认。BOOT 单击=确认，PWR 短按=退格，BOOT 双击=返回。
 - **WiFi + NTP**：扫描/连接/保存凭据（NVS），支持中文 SSID 与信号格显示；连上后自动对时并写回 RTC。
@@ -63,12 +63,14 @@ SD 卡必须为 **FAT32**（固件不支持 exFAT/NTFS）；挂载失败时可�
 | `src/canvas.{h,cpp}` | 1-bit 画布，继承 Adafruit_GFX |
 | `src/display.{h,cpp}` | 官方 SSD1681 驱动移植（全刷 base image + 0.3s 局刷） |
 | `src/touch.{h,cpp}` | FT6336 触摸 + 三点校准（NVS 仿射矩阵） |
-| `src/text.{h,cpp}` | UTF-8 混排文字绘制（ASCII 用 GFX 字体 + 汉字点阵） |
+| `src/text.{h,cpp}` | UTF-8 混排文字绘制（点阵字体 + 汉字点阵，测量不落笔） |
+| `src/bmfont.h` / `bmfont_data.cpp` | Noto Sans / JetBrains Mono 1-bit 点阵字体（自动生成） |
+| `src/icons.h` / `icons_data.cpp` | Tabler Icons 40×40 点阵图标（MIT，自动生成） |
 | `src/cnfont.{h,cpp}` / `cnfont_data.cpp` | 点阵字库与拼音候选表（自动生成） |
 | `src/pinyin_data.cpp` | 拼音音节 → 候选字（自动生成） |
 | `src/keyboard.{h,cpp}` | 高亮导航软键盘（含中文拼音） |
 | `src/online.{h,cpp}` | 网易云搜索 / 外链解析 / URL 编码 |
-| `src/ui.{h,cpp}` | 状态栏/图标/卡片/进度条/滚动视图 |
+| `src/ui.{h,cpp}` | 状态栏/点阵图标/卡片/进度条/滚动视图 |
 | `src/net.{h,cpp}` | WiFi 扫描连接、NTP 对时写 RTC |
 | `src/store.{h,cpp}` | SD 卡读写（FAT32 重试/格式化）、TOTP 令牌解析、PIN 存储 |
 | `src/audio.{h,cpp}` | ES8311 + I2S + minimp3 播放任务（本地 + HTTP 流） |

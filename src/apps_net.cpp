@@ -379,13 +379,14 @@ static void setDraw(void* p, Canvas& c) {
   for (int i = 0; i < kSetCount; i++) {
     int y = ST_Y0 + i * ST_RH;
     bool sel = (i == s->sel);
-    if (sel) c.fillRoundRect(8, y, 184, ST_H, 4, 1);
-    else     c.drawRoundRect(8, y, 184, ST_H, 4, 1);
-    uint8_t tc = sel ? 0 : 1;
-    txtDraw(c, 18, y + 14, kSetItems[i], TF_SMALL, tc);
+    if (sel) {
+      c.drawRoundRect(6, y, 188, ST_H, 5, 1);
+      c.fillRoundRect(6, y + 5, 3, ST_H - 10, 1, 1);   // 左侧强调条
+    }
+    txtDraw(c, 18, y + 14, kSetItems[i], TF_SMALL);
     // 右侧箭头
-    c.drawLine(180, y + 6, 184, y + 9, tc);
-    c.drawLine(184, y + 9, 180, y + 12, tc);
+    c.drawLine(180, y + 6, 184, y + 9, 1);
+    c.drawLine(184, y + 9, 180, y + 12, 1);
   }
   if (s->msg.length()) {
     String m = txtEllipsize(c, s->msg, 192, TF_SMALL);
