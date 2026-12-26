@@ -20,7 +20,7 @@ struct WifiState {
   SoftKeyboard kb;
 };
 
-static const int WL_Y0 = 40, WL_RH = 22, WL_ROWS = 6;
+static const int WL_Y0 = 33, WL_RH = 24, WL_ROWS = 6;
 
 static void* wifiCreate() {
   WifiState* s = new WifiState();
@@ -35,54 +35,59 @@ static void wifiDrawList(WifiState* s, Canvas& c) {
   if (s->first > total - WL_ROWS) s->first = total > WL_ROWS ? total - WL_ROWS : 0;
   if (s->first < 0) s->first = 0;
 
+  // 顶部状态行
+  String top = netConnected() ? (String("已连接 ") + netIP()) : String("未连接");
+  top = txtEllipsize(c, top, 186, TF_SMALL);
+  txtDraw(c, 6, 27, top.c_str(), TF_SMALL);
+  c.drawLine(0, 30, SCR_W - 1, 30, 1);
+
   for (int i = 0; i < WL_ROWS; i++) {
     int idx = s->first + i;
     if (idx >= total) break;
     int y = WL_Y0 + i * WL_RH;
     if (idx == s->n) {
-      uiText(c, 10, y + 15, "+ Manual SSID", &FreeSans9pt7b);
+      txtDraw(c, 10, y + 17, "+ 手动输入网络", TF_BODY);
       c.drawLine(8, y + WL_RH - 2, 192, y + WL_RH - 2, 1);
       continue;
     }
     const NetScanItem& it = s->items[idx];
-    String shown = uiEllipsize(c, it.ssid, 132, &FreeSans9pt7b);
-    uiText(c, 10, y + 15, shown.c_str(), &FreeSans9pt7b);
+    int16_t nameW = it.enc ? 108 : 124;
+    String shown = txtEllipsize(c, it.ssid, nameW, TF_BODY);
+    txtDraw(c, 10, y + 17, shown.c_str(), TF_BODY);
 
     // 信号格 4 格
-    int lv = it.rssi > -60 ? 4 : it.rssi > -70 ? 3 : it.rssi > -80 ? 2 : 1;
+    int lv = it.rssi > -55 ? 4 : it.rssi > -67 ? 3 : it.rssi > -78 ? 2 : 1;
     for (int b = 0; b < 4; b++) {
-      int bh = 3 + b * 3;
-      int bx = 148 + b * 4, by = y + 16 - bh;
-      if (b < lv) c.fillRect(bx, by, 2, bh, 1);
-      else c.drawRect(bx, by, 2, bh, 1);
+      int bh = 4 + b * 2;
+      int bx = 142 + b * 4, by = y + 20 - bh;
+      if (b < lv) c.fillRect(bx, by, 3, bh, 1);
+      else        c.drawRect(bx, by, 3, bh, 1);
     }
     // 加密标记（小锁）
     if (it.enc) {
-      c.fillRect(176, y + 8, 8, 6, 1);
-      c.drawRect(178, y + 4, 4, 4, 1);
-      c.drawLine(179, y + 5, 179, y + 7, 1);
-      c.drawLine(181, y + 5, 181, y + 7, 1);
+      c.fillRect(176, y + 10, 8, 6, 1);
+      c.drawRect(178, y + 5, 4, 5, 1);
     }
     // 已保存标记
     String ss, sp;
     if (netGetSaved(ss, sp) && ss == it.ssid) {
-      c.fillCircle(188, y + 10, 2, 1);
+      c.fillCircle(189, y + 12, 2, 1);
     }
     c.drawLine(8, y + WL_RH - 2, 192, y + WL_RH - 2, 1);
   }
   if (s->n == 0) {
-    uiCenter(c, SCR_W / 2, 62, "No networks found", &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 100, "未找到网络", TF_BODY);
   }
   // 滚动指示
   if (total > WL_ROWS) {
-    c.drawRect(195, WL_Y0, 3, WL_ROWS * WL_RH, 1);
+    c.drawRect(196, WL_Y0, 3, WL_ROWS * WL_RH, 1);
     int th = WL_ROWS * WL_RH * WL_ROWS / total;
     if (th < 8) th = 8;
     int maxFirst = total - WL_ROWS;
     int ty = WL_Y0 + (WL_ROWS * WL_RH - th) * s->first / (maxFirst > 0 ? maxFirst : 1);
-    c.fillRect(195, ty, 3, th, 1);
+    c.fillRect(196, ty, 3, th, 1);
   }
-  uiCenter(c, SCR_W / 2, 190, "BOOT/PWR scroll  2xBOOT back", nullptr, 1);
+  txtCenter(c, SCR_W / 2, 191, "点按连接  BOOT/PWR 滚动", TF_SMALL);
 }
 
 static void wifiDraw(void* p, Canvas& c) {
@@ -94,35 +99,31 @@ static void wifiDraw(void* p, Canvas& c) {
     return;
   }
 
-  String title = "WiFi";
-  if (netConnected()) title += " " + netIP();
-  uiTitle(c, uiEllipsize(c, title, 188, &FreeSans9pt7b).c_str());
-
   if (s->st == WS_SCAN) {
-    uiCenter(c, SCR_W / 2, 100, "Scanning networks...", &FreeSans9pt7b);
-    uiCenter(c, SCR_W / 2, 122, "please wait", nullptr, 1);
+    txtCenter(c, SCR_W / 2, 90, "正在扫描网络...", TF_BODY);
+    txtCenter(c, SCR_W / 2, 114, "请稍候", TF_SMALL);
     return;
   }
   if (s->st == WS_CONNECT) {
-    uiCenter(c, SCR_W / 2, 88, "Connecting...", &FreeSans12pt7b);
-    String ss = s->ssid;
-    uiCenter(c, SCR_W / 2, 112, uiEllipsize(c, ss, 180, &FreeSans9pt7b).c_str(), &FreeSans9pt7b);
-    uiCenter(c, SCR_W / 2, 136, "this can take ~10s", nullptr, 1);
+    txtCenter(c, SCR_W / 2, 80, "正在连接...", TF_MID);
+    String ss = txtEllipsize(c, s->ssid, 180, TF_BODY);
+    txtCenter(c, SCR_W / 2, 108, ss.c_str(), TF_BODY);
+    txtCenter(c, SCR_W / 2, 132, "大约需要 10 秒", TF_SMALL);
     return;
   }
   if (s->st == WS_RESULT) {
-    uiCenter(c, SCR_W / 2, 84, s->notice.c_str(), &FreeSans12pt7b);
+    txtCenter(c, SCR_W / 2, 78, s->notice.c_str(), TF_MID);
     if (netConnected()) {
-      String ip = "IP: " + netIP();
-      uiCenter(c, SCR_W / 2, 112, ip.c_str(), &FreeSans9pt7b);
-      char r[24];
-      snprintf(r, sizeof(r), "RSSI: %d dBm", netRSSI());
-      uiCenter(c, SCR_W / 2, 132, r, &FreeSans9pt7b);
-      uiCenter(c, SCR_W / 2, 152, "time will sync automatically", nullptr, 1);
+      String ip = "IP  " + netIP();
+      txtCenter(c, SCR_W / 2, 108, ip.c_str(), TF_BODY);
+      char r[32];
+      snprintf(r, sizeof(r), "信号 %d dBm", netRSSI());
+      txtCenter(c, SCR_W / 2, 130, r, TF_SMALL);
+      txtCenter(c, SCR_W / 2, 150, "时间将自动同步", TF_SMALL);
     } else if (s->notice2.length()) {
-      uiCenter(c, SCR_W / 2, 108, s->notice2.c_str(), &FreeSans9pt7b);
+      txtCenter(c, SCR_W / 2, 108, s->notice2.c_str(), TF_SMALL);
     }
-    uiCenter(c, SCR_W / 2, 180, "tap to continue", nullptr, 1);
+    txtCenter(c, SCR_W / 2, 180, "点按继续", TF_SMALL);
     return;
   }
   wifiDrawList(s, c);
@@ -133,7 +134,7 @@ static bool wifiStartConnect(WifiState* s, const String& ssid, const String& pas
   s->pass = pass;
   if (!netBeginConnect(ssid, pass)) {
     s->st = WS_RESULT;
-    s->notice = "Invalid SSID";
+    s->notice = "名称无效";
     s->notice2 = "";
     return true;
   }
@@ -168,8 +169,7 @@ static bool wifiEvent(void* p, const Event& e) {
         s->ssid = val;
         s->pass = "";              // 手动输入的 SSID 不能沿用上一次的密码
         s->st = WS_KEY;
-        String t = "PASS: " + val;
-        s->kb.open(t.c_str(), "", 40, true);
+        s->kb.open("密码", "", 40, true);
         return true;
       }
       // 密码确认
@@ -182,7 +182,7 @@ static bool wifiEvent(void* p, const Event& e) {
   if (e.type == Event::TICK) {
     if (s->st == WS_SCAN) {
       s->n = netScan(s->items, 12);
-      // 按信号强度排序（简单冒泡）
+      // 按信号强度排序
       for (int i = 1; i < s->n; i++) {
         NetScanItem k = s->items[i];
         int j = i - 1;
@@ -197,11 +197,11 @@ static bool wifiEvent(void* p, const Event& e) {
       if (!netConnecting()) {
         int res = netConnectResult();
         if (res == 2) {
-          s->notice = "Connected!";
+          s->notice = "连接成功";
           s->notice2 = "";
         } else {
-          s->notice = "Connect failed";
-          s->notice2 = "check password / signal";
+          s->notice = "连接失败";
+          s->notice2 = "请检查密码或信号";
         }
         s->st = WS_RESULT;
         return true;
@@ -247,7 +247,7 @@ static bool wifiEvent(void* p, const Event& e) {
     if (idx < 0 || idx >= total) return false;
     if (idx == s->n) {
       s->st = WS_SSID;
-      s->kb.open("NETWORK NAME", "", 32, false);
+      s->kb.open("网络名称", "", 32, false);
       return true;
     }
     const NetScanItem& it = s->items[idx];
@@ -258,8 +258,7 @@ static bool wifiEvent(void* p, const Event& e) {
     s->ssid = it.ssid;
     s->pass = "";
     s->st = WS_KEY;
-    String t = "PASS: " + it.ssid;
-    s->kb.open(t.c_str(), "", 40, true);
+    s->kb.open("密码", "", 40, true);
     return true;
   }
   return false;
@@ -285,43 +284,40 @@ static void syncDestroy(void* p) { delete (SyncSt*)p; }
 static void syncDraw(void* p, Canvas& c) {
   SyncSt* s = (SyncSt*)p;
   c.fillScreen(0);
-  uiTitle(c, "Time Sync");
 
   if (netConnected()) {
-    String l1 = "WiFi: connected";
-    String l2 = netIP();
-    uiCenter(c, SCR_W / 2, 50, l1.c_str(), nullptr, 1);
-    uiCenter(c, SCR_W / 2, 62, l2.c_str(), &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 28, "WiFi 已连接", TF_SMALL);
+    String ip = netIP();
+    txtCenter(c, SCR_W / 2, 46, ip.c_str(), TF_BODY);
   } else {
-    uiCenter(c, SCR_W / 2, 54, "WiFi offline", &FreeSans9pt7b);
-    uiCenter(c, SCR_W / 2, 68, "connect in WiFi app first", nullptr, 1);
+    txtCenter(c, SCR_W / 2, 34, "WiFi 未连接", TF_BODY);
+    txtCenter(c, SCR_W / 2, 54, "请先在 WiFi 应用中连接", TF_SMALL);
   }
 
   time_t now = time(nullptr);
   struct tm lt;
   localtime_r(&now, &lt);
-  char hm[12], date[32];
+  char hm[12], date[40];
   snprintf(hm, sizeof(hm), "%02d:%02d", lt.tm_hour, lt.tm_min);
   snprintf(date, sizeof(date), "%04d-%02d-%02d", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
-  uiCenter(c, SCR_W / 2, 112, hm, &FreeSansBold24pt7b);
-  uiCenter(c, SCR_W / 2, 132, date, &FreeSans9pt7b);
+  txtCenter(c, SCR_W / 2, 106, hm, TF_HUGE);
+  txtCenter(c, SCR_W / 2, 128, date, TF_BODY);
 
   if (s->st == SY_WORKING) {
-    uiCenter(c, SCR_W / 2, 150, "Syncing NTP...", &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 150, "正在同步 NTP...", TF_SMALL);
   } else if (s->st == SY_DONE) {
-    uiCenter(c, SCR_W / 2, 150, s->ok ? "Synced OK! RTC updated" : "Sync failed",
-             &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 150, s->ok ? "同步成功，已更新 RTC" : "同步失败", TF_SMALL);
   } else {
-    uiCenter(c, SCR_W / 2, 150, netSynced() ? "Auto NTP synced" : "Tap SYNC NOW",
-             &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 150, netSynced() ? "已自动 NTP 对时" : "点按下方按钮同步", TF_SMALL);
   }
-  uiButton(c, 36, 164, 128, 26, "SYNC NOW", true);
-  uiCenter(c, SCR_W / 2, 190, "2xBOOT: back", nullptr, 1);
+  c.drawRoundRect(40, 160, 120, 26, 6, 1);
+  txtCenter(c, SCR_W / 2, 178, "立即同步", TF_BODY);
+  txtCenter(c, SCR_W / 2, 196, "BOOT 也可同步", TF_SMALL);
 }
 
 static bool syncEvent(void* p, const Event& e) {
   SyncSt* s = (SyncSt*)p;
-  if (e.type == Event::KEY) {      // BOOT 单击 = SYNC NOW
+  if (e.type == Event::KEY) {      // BOOT 单击 = 立即同步
     if (s->st == SY_WORKING) return false;
     if (!netConnected()) { s->st = SY_DONE; s->ok = false; return true; }
     s->st = SY_WORKING;
@@ -329,7 +325,7 @@ static bool syncEvent(void* p, const Event& e) {
   }
   if (e.type == Event::TAP) {
     if (s->st == SY_WORKING) return false;
-    if (e.y >= 158) {
+    if (e.y >= 154) {
       if (!netConnected()) {
         s->st = SY_DONE; s->ok = false;
         return true;
@@ -363,71 +359,124 @@ const App syncApp = {
 struct SetState {
   String msg;
   int sel = 0;
+  int confirm = -1;
+  int tapIdx = -1;
 };
 
 static void* setCreate() { return new SetState(); }
 static void setDestroy(void* p) { delete (SetState*)p; }
 
-static const char* kSetItems[6] = {"WiFi", "Sync time", "Change PIN", "Touch Cal", "About", "Power off"};
-static const int ST_Y0 = 40, ST_RH = 24, ST_H = 21;
+static const int kSetCount = 8;
+static const char* kSetItems[kSetCount] = {
+  "WiFi 设置", "时间同步", "清除 PIN", "触摸校准",
+  "SD 卡状态", "格式化 SD 卡", "关于", "关机"
+};
+static const int ST_Y0 = 18, ST_RH = 21, ST_H = 19;
 
 static void setDraw(void* p, Canvas& c) {
   SetState* s = (SetState*)p;
   c.fillScreen(0);
-  uiTitle(c, "Settings");
-  for (int i = 0; i < 6; i++) {
+  for (int i = 0; i < kSetCount; i++) {
     int y = ST_Y0 + i * ST_RH;
     bool sel = (i == s->sel);
-    if (sel) c.fillRoundRect(10, y, 180, ST_H, 4, 1);
-    else     c.drawRoundRect(10, y, 180, ST_H, 4, 1);
-    c.setTextColor(sel ? 0 : 1);
-    c.setFont(&FreeSans9pt7b);
-    c.setCursor(20, y + 15);
-    c.print(kSetItems[i]);
-    c.setTextColor(1);
+    if (sel) c.fillRoundRect(8, y, 184, ST_H, 4, 1);
+    else     c.drawRoundRect(8, y, 184, ST_H, 4, 1);
+    uint8_t tc = sel ? 0 : 1;
+    txtDraw(c, 18, y + 14, kSetItems[i], TF_SMALL, tc);
     // 右侧箭头
-    c.drawLine(176, y + 7, 180, y + 10, sel ? 0 : 1);
-    c.drawLine(180, y + 10, 176, y + 13, sel ? 0 : 1);
+    c.drawLine(180, y + 6, 184, y + 9, tc);
+    c.drawLine(184, y + 9, 180, y + 12, tc);
   }
   if (s->msg.length()) {
-    uiCenter(c, SCR_W / 2, 187, s->msg.c_str(), nullptr, 1);
+    String m = txtEllipsize(c, s->msg, 192, TF_SMALL);
+    txtCenter(c, SCR_W / 2, 197, m.c_str(), TF_SMALL);
   } else {
-    uiCenter(c, SCR_W / 2, 187, "BOOT: open  PWR: next", nullptr, 1);
+    txtCenter(c, SCR_W / 2, 197, "BOOT 打开  PWR 下一项", TF_SMALL);
   }
 }
 
 static void setActivate(SetState* s, int idx) {
   switch (idx) {
-    case 0: mgr.push(&wifiApp); break;
-    case 1: mgr.push(&syncApp); break;
-    case 2:
-      authPinClear();
-      s->msg = "PIN cleared";
+    case 0:
+      s->confirm = -1;
+      s->msg = "";
+      mgr.push(&wifiApp);
       break;
-    case 3: mgr.push(&touchCalApp); break;
-    case 4: mgr.push(&aboutApp); break;
-    case 5: g_powerOffReq = true; break;
+    case 1:
+      s->confirm = -1;
+      s->msg = "";
+      mgr.push(&syncApp);
+      break;
+    case 2:
+      s->confirm = -1;
+      authPinClear();
+      s->msg = "已清除 PIN";
+      break;
+    case 3:
+      s->confirm = -1;
+      s->msg = "";
+      mgr.push(&touchCalApp);
+      break;
+    case 4: {
+      s->confirm = -1;
+      bool r = sdReady() ? true : sdRemount();
+      if (r) {
+        char b[48];
+        snprintf(b, sizeof(b), "SD 已挂载 %lu MB", (unsigned long)sdSizeMB());
+        s->msg = b;
+      } else {
+        s->msg = "SD 挂载失败（需 FAT32）";
+      }
+      break;
+    }
+    case 5:
+      if (s->confirm != 5) {
+        s->confirm = 5;
+        s->msg = "再按一次确认格式化（清空卡）";
+      } else {
+        s->confirm = -1;
+        bool ok = sdFormat();
+        s->msg = ok ? "格式化完成，已挂载" : "格式化失败";
+        totpLoadFromSD();
+      }
+      break;
+    case 6:
+      s->confirm = -1;
+      s->msg = "";
+      mgr.push(&aboutApp);
+      break;
+    case 7:
+      g_powerOffReq = true;
+      break;
   }
 }
 
 static bool setEvent(void* p, const Event& e) {
   SetState* s = (SetState*)p;
   if (e.type == Event::KEY) {          // BOOT 单击：打开当前高亮项
-    s->msg = "";
     setActivate(s, s->sel);
     return true;
   }
   if (e.type == Event::KEY2) {         // PWR 短按：下一项
-    s->sel = (s->sel + 1) % 6;
+    s->sel = (s->sel + 1) % kSetCount;
+    s->confirm = -1;
+    s->tapIdx = -1;
     return true;
   }
   if (e.type != Event::TAP) return false;
-  if (e.y < ST_Y0 || e.y >= ST_Y0 + 6 * ST_RH) return false;
+  if (e.y < ST_Y0 || e.y >= ST_Y0 + kSetCount * ST_RH) return false;
   int idx = (e.y - ST_Y0) / ST_RH;
   if (e.y - (ST_Y0 + idx * ST_RH) >= ST_H) return false;
   s->sel = idx;
-  s->msg = "";
-  setActivate(s, idx);
+  s->confirm = -1;
+  // 点按选中；再次点按同一项才打开（避免误触格式化/关机）
+  if (s->tapIdx == idx) {
+    s->tapIdx = -1;
+    setActivate(s, idx);
+  } else {
+    s->tapIdx = idx;
+    s->msg = "再点一次打开";
+  }
   return true;
 }
 

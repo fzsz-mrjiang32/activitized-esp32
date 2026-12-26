@@ -1,5 +1,6 @@
 #include "keyboard.h"
 #include "ui.h"
+#include "cnfont.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -11,18 +12,40 @@ static const char* kRowSym[3] = {"~!@#$%^&*(", ")-_=+[]{}", ";:'\"<>/?\\|"};
 void SoftKeyboard::open(const char* title, const char* initial, uint8_t maxLen, bool masked) {
   _open = true;
   _masked = masked;
-  _maxLen = maxLen > 60 ? 60 : maxLen;
+  if (maxLen > 190) maxLen = 190;
+  _maxLen = maxLen;
   _mode = M_LOW;
   _sel = 0;
+  _py[0] = 0;
+  _candIdx = 0;
+  _candCount = 0;
+  _candGrp = 0xFFFF;
   snprintf(_title, sizeof(_title), "%s", title ? title : "");
   setText(initial ? initial : "");
 }
 
 void SoftKeyboard::setText(const char* s) {
   _len = 0;
-  if (s) {
-    for (const char* p = s; *p && _len < _maxLen; p++) _buf[_len++] = *p;
+  _buf[0] = 0;
+  if (!s) return;
+  while (*s && _len < _maxLen) {
+    uint32_t cp;
+    int k = utf8Next(s, cp);
+    if (k <= 0) break;
+    if (_len + k > _maxLen) break;
+    memcpy(_buf + _len, s, k);
+    _len += k;
+    s += k;
   }
+  _buf[_len] = 0;
+}
+
+void SoftKeyboard::appendBytes(const char* s) {
+  if (!s) return;
+  int n = (int)strlen(s);
+  if (_len + n > _maxLen) return;
+  memcpy(_buf + _len, s, n);
+  _len += n;
   _buf[_len] = 0;
 }
 
@@ -36,31 +59,34 @@ int SoftKeyboard::buildKeys(Key* keys, int max) const {
     k.action = act;
     k.ch = ch;
   };
-  const int y0 = 54, rh = 34, step = 35;
+  const int y0 = 50, rh = 32, step = 33;
 
-  if (_mode == M_LOW || _mode == M_UP) {
-    const char** rows = (_mode == M_LOW) ? kRowLow : kRowUp;
-    // 行 0：10 键铺满
+  if (_mode == M_LOW || _mode == M_UP || _mode == M_CN) {
+    const bool cn = (_mode == M_CN);
+    const char** rows = (_mode == M_UP) ? kRowUp : kRowLow;
     for (int i = 0; i < 10; i++) {
       char s[2] = {rows[0][i], 0};
       add(i * 20, y0, 20, rh, s, K_CHAR, rows[0][i]);
     }
-    // 行 1：9 键居中
     for (int i = 0; i < 9; i++) {
       char s[2] = {rows[1][i], 0};
       add(10 + i * 20, y0 + step, 20, rh, s, K_CHAR, rows[1][i]);
     }
-    // 行 2：SHIFT + 7 字母 + DEL
-    add(0, y0 + 2 * step, 30, rh, "SH", K_SHIFT, 0);
+    // 第三行：左功能键 + 7 字母 + DEL
+    if (cn) add(0, y0 + 2 * step, 30, rh, "英", K_LANG, 0);
+    else    add(0, y0 + 2 * step, 30, rh, "SH", K_SHIFT, 0);
     for (int i = 0; i < 7; i++) {
       char s[2] = {rows[2][i], 0};
       add(31 + i * 20, y0 + 2 * step, 20, rh, s, K_CHAR, rows[2][i]);
     }
     add(172, y0 + 2 * step, 28, rh, "DEL", K_DEL, 0);
-    // 行 3：123 / SPACE / OK
-    add(0, y0 + 3 * step, 38, rh, "123", K_MODE, 0);
-    add(40, y0 + 3 * step, 120, rh, "SPACE", K_SPACE, ' ');
-    add(162, y0 + 3 * step, 38, rh, "OK", K_OK, 0);
+
+    // 第四行：[中/EN] [123] [空格/选字] [DEL] [OK]
+    add(2, y0 + 3 * step, 34, rh, cn ? "EN" : "中", K_LANG, 0);
+    add(38, y0 + 3 * step, 34, rh, "123", K_MODE, 0);
+    add(74, y0 + 3 * step, 54, rh, (cn && _py[0]) ? "选" : "空格", K_SPACE, ' ');
+    add(130, y0 + 3 * step, 32, rh, "删", K_DEL, 0);
+    add(164, y0 + 3 * step, 34, rh, "OK", K_OK, 0);
   } else {
     const char** rows = (_mode == M_NUM) ? kRowNum : kRowSym;
     for (int r = 0; r < 3; r++) {
@@ -71,83 +97,165 @@ int SoftKeyboard::buildKeys(Key* keys, int max) const {
         add(i * 20, y0 + r * step, 20, rh, s, K_CHAR, ch);
       }
     }
-    const char* modeLabel = (_mode == M_NUM) ? "M_SYM" : "ABC";
-    add(0, y0 + 3 * step, 38, rh, modeLabel, K_MODE, 0);
-    add(40, y0 + 3 * step, 80, rh, "SPACE", K_SPACE, ' ');
-    add(122, y0 + 3 * step, 38, rh, "DEL", K_DEL, 0);
-    add(162, y0 + 3 * step, 38, rh, "OK", K_OK, 0);
+    const char* modeLabel = (_mode == M_NUM) ? "符号" : "ABC";
+    add(2, y0 + 3 * step, 34, rh, "中", K_LANG, 0);
+    add(38, y0 + 3 * step, 34, rh, modeLabel, K_MODE, 0);
+    add(74, y0 + 3 * step, 54, rh, "空格", K_SPACE, ' ');
+    add(130, y0 + 3 * step, 32, rh, "删", K_DEL, 0);
+    add(164, y0 + 3 * step, 34, rh, "OK", K_OK, 0);
   }
   return n;
 }
 
+void SoftKeyboard::updatePinyin() {
+  _candIdx = 0;
+  if (!_py[0]) { _candGrp = 0xFFFF; _candCount = 0; return; }
+  uint16_t g = pyFindGroup(_py);
+  if (g == 0xFFFF) { _candGrp = 0xFFFF; _candCount = 0; return; }
+  _candGrp = g;
+  _candCount = pyCandidateCount(g);
+  if (_candCount < 0) _candCount = 0;
+}
+
+int SoftKeyboard::moveCandidate(int d) {
+  if (!candidateMode()) return 0;
+  if (_candCount <= 0) return 0;
+  int n = _candCount;
+  _candIdx = (_candIdx + d) % n;
+  if (_candIdx < 0) _candIdx += n;
+  return 1;
+}
+
+int SoftKeyboard::commitCandidate() {
+  if (_candGrp == 0xFFFF || _candCount <= 0) {
+    flushPinyinAsText();
+    return 1;
+  }
+  char utf[5] = {0};
+  pyCandidateUtf8(_candGrp, _candIdx, utf);
+  appendBytes(utf);
+  _py[0] = 0;
+  _candIdx = 0;
+  _candCount = 0;
+  _candGrp = 0xFFFF;
+  return 1;
+}
+
+void SoftKeyboard::flushPinyinAsText() {
+  if (_py[0]) appendBytes(_py);
+  _py[0] = 0;
+  _candIdx = 0;
+  _candCount = 0;
+  _candGrp = 0xFFFF;
+}
+
 void SoftKeyboard::focusAction(uint8_t action) {
-  Key keys[40];
-  int n = buildKeys(keys, 40);
+  Key keys[48];
+  int n = buildKeys(keys, 48);
   for (int i = 0; i < n; i++) {
     if (keys[i].action == action) { _sel = i; return; }
   }
 }
 
 void SoftKeyboard::setModeSwitch() {
-  if (_mode == M_LOW || _mode == M_UP) _mode = M_NUM;
-  else if (_mode == M_NUM) _mode = M_SYM;
-  else _mode = M_LOW;
+  if (_mode == M_NUM) _mode = M_SYM;
+  else if (_mode == M_SYM) _mode = M_LOW;
+  else _mode = M_NUM;      // LOW/UP/CN -> NUM
+  _py[0] = 0;
+  _candCount = 0;
+  _candGrp = 0xFFFF;
+  _sel = 0;
 }
 
 int SoftKeyboard::activateKey(int idx) {
-  Key keys[40];
-  int n = buildKeys(keys, 40);
+  Key keys[48];
+  int n = buildKeys(keys, 48);
   if (idx < 0 || idx >= n) return 0;
   const Key& k = keys[idx];
   switch (k.action) {
-    case K_CHAR:
+    case K_CHAR: {
+      if (_mode == M_CN) {
+        // 字母加入拼音缓冲
+        if ((int)strlen(_py) < 12) {
+          size_t l = strlen(_py);
+          _py[l] = k.ch;
+          _py[l + 1] = 0;
+          updatePinyin();
+        }
+        return 1;
+      }
       if (_len < _maxLen) {
-        _buf[_len++] = k.ch;
-        _buf[_len] = 0;
-        if (_mode == M_UP) _mode = M_LOW;   // 大写单次生效
+        char s[2] = {k.ch, 0};
+        appendBytes(s);
+        if (_mode == M_UP) { _mode = M_LOW; focusAction(K_SHIFT); }
         return 1;
       }
       return 0;
+    }
     case K_SHIFT:
       _mode = (_mode == M_LOW) ? M_UP : M_LOW;
       focusAction(K_SHIFT);
       return 1;
+    case K_LANG:
+      if (_mode == M_CN) {
+        _mode = M_LOW;
+        _py[0] = 0;
+        updatePinyin();
+      } else {
+        _mode = M_CN;
+      }
+      _sel = 0;
+      return 1;
     case K_MODE:
       setModeSwitch();
-      focusAction(K_MODE);
       return 1;
     case K_SPACE:
-      if (_len < _maxLen) {
-        _buf[_len++] = ' ';
-        _buf[_len] = 0;
+      if (_mode == M_CN && _py[0]) {
+        if (_candCount > 0) commitCandidate();
+        else flushPinyinAsText();
         return 1;
       }
+      if (_len < _maxLen) { appendBytes(" "); return 1; }
       return 0;
     case K_DEL:
       return handleBackspace();
     case K_OK:
       return 2;
+    default:
+      return 0;
   }
-  return 0;
 }
 
 int SoftKeyboard::handleConfirm() {
   if (!_open) return 0;
+  if (candidateMode()) {
+    if (_candCount > 0) return commitCandidate();
+    flushPinyinAsText();
+    return 1;
+  }
   return activateKey(_sel);
 }
 
 int SoftKeyboard::handleBackspace() {
   if (!_open) return 0;
+  if (_mode == M_CN && _py[0]) {
+    int l = (int)strlen(_py);
+    if (l > 0) _py[l - 1] = 0;
+    updatePinyin();
+    return 1;
+  }
   if (_len > 0) {
-    _buf[--_len] = 0;
+    int l = (int)_len;
+    utf8PopByte(_buf, l);
+    _len = (uint8_t)l;
     return 1;
   }
   return 0;
 }
 
 void SoftKeyboard::moveSel(int dx, int dy) {
-  Key keys[40];
-  int n = buildKeys(keys, 40);
+  Key keys[48];
+  int n = buildKeys(keys, 48);
   if (n <= 0) return;
   if (_sel < 0 || _sel >= n) _sel = 0;
   int cx = keys[_sel].x + keys[_sel].w / 2;
@@ -160,20 +268,10 @@ void SoftKeyboard::moveSel(int dx, int dy) {
     int oy = keys[i].y + keys[i].h / 2;
     int ddx = ox - cx, ddy = oy - cy;
     long along, perp;
-    if (dx > 0) {
-      if (ddx <= 4) continue;
-      along = ddx; perp = abs(ddy);
-    } else if (dx < 0) {
-      if (ddx >= -4) continue;
-      along = -ddx; perp = abs(ddy);
-    } else if (dy > 0) {
-      if (ddy <= 4) continue;
-      along = ddy; perp = abs(ddx);
-    } else {
-      if (ddy >= -4) continue;
-      along = -ddy; perp = abs(ddx);
-    }
-    // 优先同列/同行，垂直偏差重罚
+    if (dx > 0) { if (ddx <= 4) continue; along = ddx; perp = abs(ddy); }
+    else if (dx < 0) { if (ddx >= -4) continue; along = -ddx; perp = abs(ddy); }
+    else if (dy > 0) { if (ddy <= 4) continue; along = ddy; perp = abs(ddx); }
+    else { if (ddy >= -4) continue; along = -ddy; perp = abs(ddx); }
     long score = along + perp * 4L;
     if (score < bestScore) { bestScore = score; best = i; }
   }
@@ -184,9 +282,10 @@ int SoftKeyboard::handleTap(int16_t x, int16_t y) {
   if (!_open) return 0;
   int dx = (int)x - SCR_W / 2;
   int dy = (int)y - SCR_H / 2;
-  // 画面中央区域 = 确定
-  if (abs(dx) <= 30 && abs(dy) <= 30) {
-    return handleConfirm();
+  if (abs(dx) <= 30 && abs(dy) <= 30) return handleConfirm();
+  if (candidateMode()) {
+    if (abs(dx) >= abs(dy)) return moveCandidate(dx > 0 ? 1 : -1);
+    return moveCandidate(dy > 0 ? 1 : -1);
   }
   int old = _sel;
   if (abs(dx) >= abs(dy)) moveSel(dx > 0 ? 1 : -1, 0);
@@ -196,6 +295,10 @@ int SoftKeyboard::handleTap(int16_t x, int16_t y) {
 
 int SoftKeyboard::handleSwipe(int16_t dx, int16_t dy) {
   if (!_open) return 0;
+  if (candidateMode()) {
+    if (abs(dx) >= abs(dy)) return moveCandidate(dx > 0 ? 1 : -1);
+    return moveCandidate(dy > 0 ? 1 : -1);
+  }
   int old = _sel;
   if (abs(dx) >= abs(dy)) moveSel(dx > 0 ? 1 : -1, 0);
   else                     moveSel(0, dy > 0 ? 1 : -1);
@@ -206,56 +309,68 @@ void SoftKeyboard::draw(Canvas& c) const {
   if (!_open) return;
 
   // 标题
-  String t = uiEllipsize(c, String(_title), 192, &FreeSans9pt7b);
-  uiText(c, 4, 29, t.c_str(), &FreeSans9pt7b);
+  String t = txtEllipsize(c, String(_title), 192, TF_SMALL);
+  txtDraw(c, 4, 12, t.c_str(), TF_SMALL);
 
   // 输入框
-  c.fillRect(4, 33, 192, 17, 0);
-  c.drawRect(4, 33, 192, 17, 1);
+  c.fillRect(2, 16, 196, 16, 0);
+  c.drawRoundRect(2, 16, 196, 16, 3, 1);
 
   String shown;
   if (_masked) {
-    for (int i = 0; i < _len; i++) shown += '*';
+    int n = utf8Len(_buf);
+    for (int i = 0; i < n; i++) shown += '*';
   } else {
     shown = _buf;
+    if (_mode == M_CN) shown += _py;
   }
   shown += "_";
-  // 输入框放不下时从左侧截掉，保证光标（末尾）可见
-  while (shown.length() > 1 && uiTextW(c, shown.c_str(), &FreeSans9pt7b) > 184) {
-    shown.remove(0, 1);
+  while (shown.length() > 1 && txtWidth(c, shown.c_str(), TF_SMALL) > 188) {
+    uint32_t cp; int k = utf8Next(shown.c_str(), cp);
+    if (k <= 0) break;
+    shown.remove(0, k);
   }
-  uiText(c, 8, 46, shown.c_str(), &FreeSans9pt7b);
+  txtDraw(c, 6, 28, shown.c_str(), TF_SMALL);
+
+  // 候选条
+  if (_mode == M_CN && _py[0]) {
+    if (_candCount > 0) {
+      int start = (_candIdx / 6) * 6;
+      for (int i = 0; i < 6; i++) {
+        int ci = start + i;
+        if (ci >= _candCount) break;
+        char utf[5] = {0};
+        pyCandidateUtf8(_candGrp, ci, utf);
+        int x = 4 + i * 24;
+        bool sel = (ci == _candIdx);
+        if (sel) c.fillRoundRect(x, 33, 22, 15, 3, 1);
+        txtCenter(c, x + 11, 46, utf, TF_BODY, sel ? 0 : 1);
+      }
+    }
+  }
 
   // 键位
-  Key keys[40];
-  int n = buildKeys(keys, 40);
+  Key keys[48];
+  int n = buildKeys(keys, 48);
   int sel = _sel;
   if (sel < 0 || sel >= n) sel = 0;
 
   auto drawKey = [&](const Key& k, bool selected) {
-    c.setFont((const GFXfont*)nullptr);
-    c.setTextColor(1);
-    if (selected) {
-      c.fillRect(k.x, k.y, k.w, k.h, 1);
-      c.drawRoundRect(k.x > 0 ? k.x - 1 : k.x, k.y, k.w + (k.x > 0 ? 1 : 0), k.h, 3, 1);
-    } else {
-      c.fillRect(k.x, k.y, k.w, k.h, 0);
-      c.drawRoundRect(k.x, k.y, k.w, k.h, 3, 1);
-    }
+    int16_t x = k.x, y = k.y, w = k.w - 1, h = k.h - 1;
+    if (selected) c.fillRoundRect(x, y, w, h, 3, 1);
+    else          c.fillRoundRect(x, y, w, h, 3, 0);
+    c.drawRoundRect(x, y, w, h, 3, 1);
     const bool isChar = (k.action == K_CHAR);
-    uint8_t size = isChar ? 2 : 1;
-    int16_t tw = (int16_t)strlen(k.label) * (size == 2 ? 12 : 6);
+    TextFont f = isChar ? TF_BODY : TF_SMALL;
     uint8_t tc = selected ? 0 : 1;
-    c.setTextSize(size);
-    c.setTextColor(tc);
-    c.setCursor(k.x + (k.w - tw) / 2, k.y + (k.h - (size == 2 ? 14 : 8)) / 2);
-    c.print(k.label);
+    txtCenter(c, x + w / 2, k.y + 22, k.label, f, tc);
   };
 
   for (int i = 0; i < n; i++) {
-    drawKey(keys[i], i == sel);
+    // 候选模式时高亮落在候选条上，键盘不再高亮
+    drawKey(keys[i], i == sel && !candidateMode());
   }
-  c.setTextColor(1);
-  c.setTextSize(1);
-  c.setFont((const GFXfont*)nullptr);
+
+  // 底部操作提示
+  txtCenter(c, SCR_W / 2, 197, "BOOT选  PWR删  2xBOOT返回", TF_SMALL);
 }

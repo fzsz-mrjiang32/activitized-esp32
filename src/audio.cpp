@@ -4,6 +4,8 @@
 #include <Wire.h>
 #include <SD_MMC.h>
 #include <ESP_I2S.h>
+#include <WiFi.h>
+#include <HTTPClient.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
@@ -22,10 +24,19 @@ static volatile uint32_t s_pos = 0, s_size = 0;
 static volatile uint16_t s_rate = 0, s_kbps = 0;
 static volatile uint8_t  s_channels = 0;
 static volatile uint8_t  s_volume = 70;
+static volatile bool     s_stream = false;
+static volatile uint32_t s_elapsedMs = 0, s_totalMs = 0;
 static char s_path[160] = {0};
+static char s_title[96] = {0};
 
 enum { CMD_PLAY = 1, CMD_TOGGLE = 2, CMD_STOP = 3 };
-struct Cmd { uint8_t type; char path[160]; };
+struct Cmd {
+  uint8_t type;
+  uint8_t isStream;
+  uint32_t totalMs;
+  char path[160];
+  char title[96];
+};
 
 // ------------------------- ES8311 (I2C) -------------------------
 static bool esWrite(uint8_t reg, uint8_t val) {
@@ -51,9 +62,6 @@ static bool esRead(uint8_t reg, uint8_t& val) {
   return ok;
 }
 
-// 官方 es8311.c 的 config_sample：MCLK = 256 * fs 时常见采样率的系数
-// 全部是 pre_div=1 / pre_multi=1 / adc_div=1 / dac_div=1 / fs_mode=0 /
-// lrck_h=0 / lrck_l=0xff / bclk_div=4，只有 DAC OSR 在 8k/16k 时为 0x20。
 static void es8311ConfigRate(uint32_t rate) {
   uint8_t dacOsr = (rate == 8000 || rate == 16000) ? 0x20 : 0x10;
   uint8_t reg = 0;
@@ -81,9 +89,7 @@ static bool es8311Init(uint32_t rate) {
   esWrite(0x10, 0x1F);
   esWrite(0x11, 0x7F);
   esWrite(0x00, 0x80);
-  // slave mode（I2S 主机由 ESP32 提供）
   if (esRead(0x00, reg)) esWrite(0x00, reg & ~0x40);
-  // 使用 MCLK、不反相
   esWrite(0x01, 0x3F);
   if (esRead(0x06, reg)) esWrite(0x06, reg & ~0x20);
   esWrite(0x13, 0x10);
@@ -91,22 +97,20 @@ static bool es8311Init(uint32_t rate) {
   esWrite(0x1C, 0x6A);
   esWrite(0x44, 0x58);
 
-  // set_fs: 16bit + I2S normal
   uint8_t dac = 0, adc = 0;
   esRead(0x09, dac);
   esRead(0x0A, adc);
-  dac = (dac & 0xE0) | 0x0C;   // bits[4:0] = 0x0C: 16bit, I2S
+  dac = (dac & 0xE0) | 0x0C;
   adc = (adc & 0xE0) | 0x0C;
   esWrite(0x09, dac);
   esWrite(0x0A, adc);
   es8311ConfigRate(rate);
 
-  // start（DAC 模式）
   esWrite(0x00, 0x80);
   esWrite(0x01, 0x3F);
   esRead(0x09, dac);
   esRead(0x0A, adc);
-  dac &= ~0x40;               // DAC 使能：bit6=0
+  dac &= ~0x40;
   adc |= 0x40;
   esWrite(0x09, dac);
   esWrite(0x0A, adc);
@@ -119,7 +123,6 @@ static bool es8311Init(uint32_t rate) {
   esWrite(0x15, 0x40);
   esWrite(0x37, 0x08);
   esWrite(0x45, 0x00);
-  s_appliedVol = 0;
   uint8_t v = s_volume;
   esWrite(0x32, (uint8_t)((uint16_t)v * 255 / 100));
   s_appliedVol = v;
@@ -164,6 +167,164 @@ static void hwClose() {
   s_hwRate = 0;
 }
 
+// ------------------------- 音源（本地文件 / HTTP 流） -------------------------
+struct AudioSrc {
+  bool isUrl = false;
+  bool eof = false;
+  bool opened = false;
+  File file;
+  WiFiClient wc;
+  HTTPClient http;
+  NetworkClient* stream = nullptr;
+  uint32_t total = 0;
+  uint32_t pos = 0;
+  uint8_t pending[16];
+  int pendingLen = 0;
+  int pendingPos = 0;
+
+  bool open(const char* path, bool url) {
+    isUrl = url;
+    eof = false;
+    opened = false;
+    pendingLen = pendingPos = 0;
+    pos = 0;
+    total = 0;
+    if (!url) {
+      file = SD_MMC.open(path, FILE_READ);
+      if (!file || file.isDirectory()) { file.close(); return false; }
+      total = (uint32_t)file.size();
+      if (total < 16) { file.close(); return false; }
+      // 跳过 ID3v2
+      uint8_t hdr[10];
+      if (file.read(hdr, 10) == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
+        uint32_t tagSize = ((uint32_t)(hdr[6] & 0x7F) << 21) |
+                           ((uint32_t)(hdr[7] & 0x7F) << 14) |
+                           ((uint32_t)(hdr[8] & 0x7F) << 7) |
+                           ((uint32_t)(hdr[9] & 0x7F));
+        uint32_t skip = 10 + tagSize + ((hdr[5] & 0x10) ? 10 : 0);
+        if (skip < total) file.seek(skip);
+        else { file.close(); return false; }
+      } else {
+        file.seek(0);
+      }
+      pos = 0;
+      opened = true;
+      return true;
+    }
+
+    if (WiFi.status() != WL_CONNECTED) return false;
+    http.setTimeout(10000);
+    http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
+    if (!http.begin(wc, String(path))) return false;
+    http.addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+    http.addHeader("Referer", "http://music.163.com/");
+    const char* keys[] = {"Content-Type"};
+    http.collectHeaders(keys, 1);
+    int code = http.GET();
+    if (code != HTTP_CODE_OK) { http.end(); wc.stop(); return false; }
+    String ct = http.header("Content-Type");
+    ct.toLowerCase();
+    if (ct.length() && ct.indexOf("audio") < 0 && ct.indexOf("octet-stream") < 0 &&
+        ct.indexOf("mpeg") < 0) {
+      Serial.printf("[music] not audio: %s\n", ct.c_str());
+      http.end(); wc.stop();
+      return false;
+    }
+    int sz = http.getSize();
+    if (sz > 0 && sz < 4096) { http.end(); wc.stop(); return false; }
+    total = sz > 0 ? (uint32_t)sz : 0;
+    stream = http.getStreamPtr();
+    if (!stream) { http.end(); wc.stop(); return false; }
+
+    // 跳过 ID3v2（若前 10 字节不是 ID3，则放回 pending 缓冲）
+    uint8_t hdr[10];
+    int got = 0;
+    uint32_t t0 = millis();
+    while (got < 10 && millis() - t0 < 4000) {
+      int av = stream->available();
+      if (av > 0) {
+        int n = stream->read(hdr + got, (10 - got) < av ? (10 - got) : av);
+        if (n > 0) got += n;
+      } else if (!stream->connected()) {
+        break;
+      } else {
+        delay(2);
+      }
+    }
+    pos = got;
+    if (got == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
+      uint32_t tagSize = ((uint32_t)(hdr[6] & 0x7F) << 21) |
+                         ((uint32_t)(hdr[7] & 0x7F) << 14) |
+                         ((uint32_t)(hdr[8] & 0x7F) << 7) |
+                         ((uint32_t)(hdr[9] & 0x7F));
+      uint32_t skip = tagSize + ((hdr[5] & 0x10) ? 10 : 0);
+      uint8_t tmp[64];
+      while (skip > 0) {
+        int want = skip > sizeof(tmp) ? (int)sizeof(tmp) : (int)skip;
+        int n = stream->read(tmp, want);
+        if (n > 0) { skip -= n; pos += n; }
+        else if (!stream->connected()) break;
+        else delay(2);
+      }
+    } else {
+      pendingLen = got;
+      pendingPos = 0;
+      if (got > 0) memcpy(pending, hdr, got);
+    }
+    opened = true;
+    return true;
+  }
+
+  // 返回值：>0 读到字节；0 暂时无数据；<0 EOF/错误
+  int read(uint8_t* buf, int len) {
+    if (eof) return -1;
+    if (!isUrl) {
+      int n = file.read(buf, len);
+      if (n <= 0) { eof = true; return -1; }
+      pos += n;
+      return n;
+    }
+    if (pendingPos < pendingLen) {
+      int n = pendingLen - pendingPos;
+      if (n > len) n = len;
+      memcpy(buf, pending + pendingPos, n);
+      pendingPos += n;
+      return n;
+    }
+    if (!stream) { eof = true; return -1; }
+    uint32_t t0 = millis();
+    while (millis() - t0 < 6000) {
+      int av = stream->available();
+      if (av > 0) {
+        int want = len < av ? len : av;
+        int n = stream->read(buf, want);
+        if (n > 0) { pos += n; return n; }
+        if (n < 0) break;
+      } else if (!stream->connected()) {
+        eof = true;
+        return -1;
+      } else {
+        delay(2);
+      }
+    }
+    // 等待超时：若连接已断则视为结束，否则返回 0 让上层重试
+    if (!stream->connected()) { eof = true; return -1; }
+    return 0;
+  }
+
+  void close() {
+    if (!opened) return;
+    if (isUrl) {
+      http.end();
+      wc.stop();
+      stream = nullptr;
+    } else {
+      file.close();
+    }
+    opened = false;
+  }
+};
+
 // ------------------------- 播放任务 -------------------------
 static const int BUF_SZ = 16384;
 
@@ -187,19 +348,54 @@ static void audioTask(void*) {
     char curPath[160];
     strncpy(curPath, c.path, sizeof(curPath) - 1);
     curPath[sizeof(curPath) - 1] = 0;
+    bool curStream = c.isStream != 0;
+    uint32_t curTotalMs = c.totalMs;
+    char curTitle[96];
+    strncpy(curTitle, c.title, sizeof(curTitle) - 1);
+    curTitle[sizeof(curTitle) - 1] = 0;
+
     bool pendingPlay = false;
     char nextPath[160] = {0};
+    char nextTitle[96] = {0};
+    bool nextStream = false;
+    uint32_t nextTotalMs = 0;
 
     while (true) {
-      File f = SD_MMC.open(curPath, FILE_READ);
-      if (!f || f.isDirectory()) {
+      AudioSrc src;
+      if (!src.open(curPath, curStream)) {
+        Serial.printf("[music] open failed: %s\n", curPath);
         s_state = MUSIC_ERROR;
+        // 消费掉队列里的新命令（比如用户马上又点了另一首）
+        Cmd cx;
+        while (xQueueReceive(s_q, &cx, 0) == pdTRUE) {
+          if (cx.type == CMD_PLAY) {
+            pendingPlay = true;
+            strncpy(nextPath, cx.path, sizeof(nextPath) - 1);
+            strncpy(nextTitle, cx.title, sizeof(nextTitle) - 1);
+            nextStream = cx.isStream != 0;
+            nextTotalMs = cx.totalMs;
+          }
+        }
+        if (pendingPlay) {
+          pendingPlay = false;
+          strncpy(curPath, nextPath, sizeof(curPath) - 1); curPath[sizeof(curPath)-1]=0;
+          strncpy(curTitle, nextTitle, sizeof(curTitle) - 1); curTitle[sizeof(curTitle)-1]=0;
+          curStream = nextStream;
+          curTotalMs = nextTotalMs;
+          continue;
+        }
         break;
       }
+
       strncpy(s_path, curPath, sizeof(s_path) - 1);
       s_path[sizeof(s_path) - 1] = 0;
-      s_size = (uint32_t)f.size();
+      strncpy(s_title, curTitle, sizeof(s_title) - 1);
+      s_title[sizeof(s_title) - 1] = 0;
+      s_stream = curStream;
+      s_size = src.total;
       s_pos = 0;
+      s_elapsedMs = 0;
+      s_totalMs = curTotalMs;
       s_rate = 0;
       s_kbps = 0;
       s_channels = 0;
@@ -207,20 +403,6 @@ static void audioTask(void*) {
       mp3dec_init(dec);
       s_state = MUSIC_PLAYING;
       bool paused = false;
-      bool ended = false;
-
-      // 跳过 ID3v2 标签
-      uint8_t hdr[10];
-      if (f.read(hdr, 10) == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
-        uint32_t tagSize = ((uint32_t)(hdr[6] & 0x7F) << 21) |
-                           ((uint32_t)(hdr[7] & 0x7F) << 14) |
-                           ((uint32_t)(hdr[8] & 0x7F) << 7) |
-                           ((uint32_t)(hdr[9] & 0x7F));
-        uint32_t skip = 10 + tagSize + ((hdr[5] & 0x10) ? 10 : 0);
-        if (skip < s_size) f.seek(skip);
-      } else {
-        f.seek(0);
-      }
 
       int offset = 0, bytes = 0;
       bool eof = false;
@@ -232,11 +414,10 @@ static void audioTask(void*) {
           offset = 0;
         }
         if (bytes < BUF_SZ) {
-          int n = f.read(buf + bytes, BUF_SZ - bytes);
+          int n = src.read(buf + bytes, BUF_SZ - bytes);
           if (n > 0) bytes += n;
-          else { eof = true; return; }
+          else if (n < 0) eof = true;
         }
-        if (f.position() >= s_size) eof = true;
       };
 
       while (true) {
@@ -247,8 +428,10 @@ static void audioTask(void*) {
           if (cx.type == CMD_STOP) stopReq = true;
           else if (cx.type == CMD_PLAY) {
             pendingPlay = true;
-            strncpy(nextPath, cx.path, sizeof(nextPath) - 1);
-            nextPath[sizeof(nextPath) - 1] = 0;
+            strncpy(nextPath, cx.path, sizeof(nextPath) - 1); nextPath[sizeof(nextPath)-1]=0;
+            strncpy(nextTitle, cx.title, sizeof(nextTitle) - 1); nextTitle[sizeof(nextTitle)-1]=0;
+            nextStream = cx.isStream != 0;
+            nextTotalMs = cx.totalMs;
           } else if (cx.type == CMD_TOGGLE) {
             paused = !paused;
             s_state = paused ? MUSIC_PAUSED : MUSIC_PLAYING;
@@ -256,7 +439,7 @@ static void audioTask(void*) {
         }
         if (stopReq || pendingPlay) break;
 
-        // 2. 暂停：持续写静音，避免 I2S DMA 循环播放最后一个 buffer 产生噪声
+        // 2. 暂停：持续写静音，避免 I2S DMA 循环播放最后一个 buffer
         if (paused) {
           if (s_hwOpen) s_i2s.write(zero, 2048);
           else vTaskDelay(pdMS_TO_TICKS(10));
@@ -266,7 +449,8 @@ static void audioTask(void*) {
         // 3. 补数据
         if (!eof && bytes < BUF_SZ / 2) refill();
         if (bytes == 0) {
-          if (eof) { ended = true; break; }
+          if (eof) break;
+          vTaskDelay(pdMS_TO_TICKS(2));
           continue;
         }
 
@@ -274,25 +458,34 @@ static void audioTask(void*) {
         mp3dec_frame_info_t mi;
         int samples = mp3dec_decode_frame(dec, buf + offset, bytes, pcm, &mi);
         if (mi.frame_bytes <= 0) {
-          if (eof) { ended = true; break; }
-          if (bytes == BUF_SZ) { offset++; bytes--; }  // 整块无同步字，跳 1 字节
+          if (bytes <= 0) {
+            if (eof) break;
+            refill();
+            if (bytes <= 0) vTaskDelay(pdMS_TO_TICKS(2));
+            continue;
+          }
+          if (eof && bytes < 4) break;
+          offset++; bytes--;   // 滑动一字节重新找同步字
           continue;
         }
         offset += mi.frame_bytes;
         bytes -= mi.frame_bytes;
-        uint32_t posNow = (uint32_t)f.position();
-        s_pos = posNow > (uint32_t)bytes ? posNow - (uint32_t)bytes : 0;
+        s_pos = src.pos > (uint32_t)bytes ? src.pos - (uint32_t)bytes : 0;
         s_rate = (uint16_t)mi.hz;
         s_kbps = (uint16_t)mi.bitrate_kbps;
         s_channels = (uint8_t)mi.channels;
 
         if (samples <= 0 || mi.hz <= 0) continue;
 
+        if (!src.isUrl && s_totalMs == 0 && s_size > 0 && mi.bitrate_kbps > 0) {
+          s_totalMs = (uint32_t)((uint64_t)s_size * 8ULL / (uint64_t)mi.bitrate_kbps);
+        }
+        s_elapsedMs += (uint32_t)((uint64_t)samples * 1000ULL / (uint64_t)mi.hz);
+
         if (!hwOpen((uint32_t)mi.hz)) {
           s_state = MUSIC_ERROR;
           break;
         }
-        // 音量变化即时生效
         uint8_t vol = s_volume;
         if (vol != s_appliedVol) {
           esWrite(0x32, (uint8_t)((uint16_t)vol * 255 / 100));
@@ -315,15 +508,16 @@ static void audioTask(void*) {
       }
 
       if (!pendingPlay) {
-        if (!(s_state == MUSIC_ERROR)) s_state = MUSIC_IDLE;
+        if (s_state != MUSIC_ERROR) s_state = MUSIC_IDLE;
       }
-      (void)ended;
-      f.close();
+      src.close();
       hwClose();
       if (pendingPlay) {
         pendingPlay = false;
-        strncpy(curPath, nextPath, sizeof(curPath) - 1);
-        curPath[sizeof(curPath) - 1] = 0;
+        strncpy(curPath, nextPath, sizeof(curPath) - 1); curPath[sizeof(curPath)-1]=0;
+        strncpy(curTitle, nextTitle, sizeof(curTitle) - 1); curTitle[sizeof(curTitle)-1]=0;
+        curStream = nextStream;
+        curTotalMs = nextTotalMs;
         continue;
       }
       break;
@@ -335,34 +529,78 @@ static void audioTask(void*) {
 void musicInit() {
   if (s_q) return;
   s_q = xQueueCreate(4, sizeof(Cmd));
-  xTaskCreatePinnedToCore(audioTask, "music", 14 * 1024, nullptr, 2, nullptr, 0);
+  xTaskCreatePinnedToCore(audioTask, "music", 16 * 1024, nullptr, 2, nullptr, 0);
+}
+
+static const char* baseName(const char* path) {
+  if (!path) return "";
+  const char* p = strrchr(path, '/');
+  return p ? p + 1 : path;
 }
 
 void musicPlay(const char* path) {
   if (!s_q || !path) return;
-  // 立即更新路径/状态，UI 紧接着 push 音乐 App 时能直接进播放页
   strncpy(s_path, path, sizeof(s_path) - 1);
   s_path[sizeof(s_path) - 1] = 0;
+  strncpy(s_title, baseName(path), sizeof(s_title) - 1);
+  s_title[sizeof(s_title) - 1] = 0;
   s_pos = 0;
+  s_elapsedMs = 0;
+  s_totalMs = 0;
+  s_stream = false;
   s_state = MUSIC_PLAYING;
-  Cmd c{CMD_PLAY, {0}};
-  strncpy(c.path, path, sizeof(c.path) - 1);
-  xQueueSend(s_q, &c, 0);
+  Cmd* c = (Cmd*)calloc(1, sizeof(Cmd));
+  if (!c) return;
+  c->type = CMD_PLAY;
+  c->isStream = 0;
+  c->totalMs = 0;
+  strncpy(c->path, path, sizeof(c->path) - 1);
+  strncpy(c->title, s_title, sizeof(c->title) - 1);
+  xQueueSend(s_q, c, 0);
+  free(c);
+}
+
+void musicPlayStream(const char* url, const char* title, uint32_t durationMs) {
+  if (!s_q || !url) return;
+  strncpy(s_path, url, sizeof(s_path) - 1);
+  s_path[sizeof(s_path) - 1] = 0;
+  strncpy(s_title, title ? title : "", sizeof(s_title) - 1);
+  s_title[sizeof(s_title) - 1] = 0;
+  s_pos = 0;
+  s_size = 0;
+  s_elapsedMs = 0;
+  s_totalMs = durationMs;
+  s_stream = true;
+  s_state = MUSIC_PLAYING;
+  Cmd* c = (Cmd*)calloc(1, sizeof(Cmd));
+  if (!c) return;
+  c->type = CMD_PLAY;
+  c->isStream = 1;
+  c->totalMs = durationMs;
+  strncpy(c->path, url, sizeof(c->path) - 1);
+  strncpy(c->title, s_title, sizeof(c->title) - 1);
+  xQueueSend(s_q, c, 0);
+  free(c);
 }
 
 void musicTogglePause() {
   if (!s_q) return;
-  // 先翻转对外状态，UI 立刻重绘不用等播放任务下一次循环
   if (s_state == MUSIC_PLAYING) s_state = MUSIC_PAUSED;
   else if (s_state == MUSIC_PAUSED) s_state = MUSIC_PLAYING;
-  Cmd c{CMD_TOGGLE, {0}};
-  xQueueSend(s_q, &c, 0);
+  Cmd* c = (Cmd*)calloc(1, sizeof(Cmd));
+  if (!c) return;
+  c->type = CMD_TOGGLE;
+  xQueueSend(s_q, c, 0);
+  free(c);
 }
 
 void musicStop() {
   if (!s_q) return;
-  Cmd c{CMD_STOP, {0}};
-  xQueueSend(s_q, &c, 0);
+  Cmd* c = (Cmd*)calloc(1, sizeof(Cmd));
+  if (!c) return;
+  c->type = CMD_STOP;
+  xQueueSend(s_q, c, 0);
+  free(c);
 }
 
 void musicSetVolume(uint8_t vol) {
@@ -379,6 +617,11 @@ void musicGetInfo(MusicInfo& out) {
   out.kbps = s_kbps;
   out.channels = s_channels;
   out.volume = s_volume;
+  out.stream = s_stream;
+  out.elapsedMs = s_elapsedMs;
+  out.totalMs = s_totalMs;
   strncpy(out.path, s_path, sizeof(out.path) - 1);
   out.path[sizeof(out.path) - 1] = 0;
+  strncpy(out.title, s_title, sizeof(out.title) - 1);
+  out.title[sizeof(out.title) - 1] = 0;
 }

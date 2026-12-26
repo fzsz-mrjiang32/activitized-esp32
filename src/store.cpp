@@ -25,20 +25,51 @@ static void sortEntries(SdEntry* a, int n) {
   }
 }
 
+static bool mountTry(bool formatOnFail) {
+  SD_MMC.setPins(PIN_SD_CLK, PIN_SD_CMD, PIN_SD_D0);
+  static const int kFreqs[] = {20000, 10000, 4000, 1000, 400};
+  for (int i = 0; i < 5; i++) {
+    if (SD_MMC.begin(SD_MOUNT, true, formatOnFail && i == 4, kFreqs[i], 5)) {
+      Serial.printf("[sd] mounted at %d kHz\n", kFreqs[i]);
+      return true;
+    }
+    SD_MMC.end();
+    delay(80);
+  }
+  return false;
+}
+
 bool sdBegin() {
   if (s_sdTried) return s_sdReady;
   s_sdTried = true;
-  SD_MMC.setPins(PIN_SD_CLK, PIN_SD_CMD, PIN_SD_D0);
-  // 1-bit 模式，不自动格式化，10MHz 足够稳
-  s_sdReady = SD_MMC.begin(SD_MOUNT, true, false, 10000, 4);
-  if (!s_sdReady) {
-    delay(50);
-    s_sdReady = SD_MMC.begin(SD_MOUNT, true, false, 4000, 4);
-  }
+  s_sdReady = mountTry(false);
+  if (!s_sdReady) Serial.println("[sd] mount failed (FAT32 required; exFAT unsupported)");
+  return s_sdReady;
+}
+
+bool sdRemount() {
+  SD_MMC.end();
+  delay(100);
+  s_sdReady = mountTry(false);
+  s_sdTried = true;
+  return s_sdReady;
+}
+
+bool sdFormat() {
+  Serial.println("[sd] formatting FAT32...");
+  SD_MMC.end();
+  delay(100);
+  s_sdReady = mountTry(true);
+  s_sdTried = true;
   return s_sdReady;
 }
 
 bool sdReady() { return s_sdReady; }
+
+const char* sdStatusText() {
+  if (s_sdReady) return "SD 已挂载";
+  return "SD 挂载失败（需 FAT32，不支持 exFAT）";
+}
 
 uint32_t sdSizeMB() {
   if (!s_sdReady) return 0;
@@ -164,7 +195,7 @@ static void loadDefaults() {
 int totpLoadFromSD() {
   s_tokens.clear();
   String txt;
-  if (!sdReady() || !sdReadText(String(SD_MOUNT) + "/totp.txt", txt, 8192) || txt.length() == 0) {
+  if (!sdReady() || !sdReadText(String(SD_ROOT) + "totp.txt", txt, 8192) || txt.length() == 0) {
     loadDefaults();
     return (int)s_tokens.size();
   }

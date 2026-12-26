@@ -15,7 +15,7 @@ struct CalState {
 };
 
 static const int16_t kTgtX[3] = {30, 170, 30};
-static const int16_t kTgtY[3] = {52, 52, 156};
+static const int16_t kTgtY[3] = {64, 64, 164};
 
 static void* calCreate() { return new CalState(); }
 static void  calDestroy(void* p) { delete (CalState*)p; }
@@ -23,28 +23,25 @@ static void  calDestroy(void* p) { delete (CalState*)p; }
 static void calDraw(void* p, Canvas& c) {
   CalState* s = (CalState*)p;
   c.fillScreen(0);
-  uiTitle(c, "Touch Cal");
+  txtCenter(c, SCR_W / 2, 36, "触摸校准", TF_BODY);
 
   if (s->step < 3) {
-    uiCenter(c, SCR_W / 2, 40, "Tap the cross", &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 162, "准确点击十字中心", TF_SMALL);
     char buf[16];
     snprintf(buf, sizeof(buf), "%d / 3", s->step + 1);
-    uiCenter(c, SCR_W / 2, 174, buf, &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 188, buf, TF_SMALL);
     int x = kTgtX[s->step], y = kTgtY[s->step];
-    c.drawLine(x - 12, y, x + 12, y, 2);
-    c.drawLine(x, y - 12, x, y + 12, 2);
+    c.fillRect(x - 12, y - 1, 25, 2, 1);
+    c.fillRect(x - 1, y - 12, 2, 25, 1);
     c.drawCircle(x, y, 10, 1);
     c.fillCircle(x, y, 2, 1);
     if (s->failed) {
-      uiCenter(c, SCR_W / 2, 150, "Bad points, try again", &FreeSans9pt7b);
-    } else {
-      uiCenter(c, SCR_W / 2, 150, "aim carefully, tap once", nullptr, 1);
+      txtCenter(c, SCR_W / 2, 142, "点位无效，请重试", TF_SMALL);
     }
   } else {
-    uiCenter(c, SCR_W / 2, 82, "Calibrated!", &FreeSans12pt7b);
-    uiCenter(c, SCR_W / 2, 108, s->saved ? "Matrix saved to NVS" : "Save failed",
-             &FreeSans9pt7b);
-    uiCenter(c, SCR_W / 2, 140, "Tap anywhere to finish", &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 82, "校准完成", TF_MID);
+    txtCenter(c, SCR_W / 2, 110, s->saved ? "已保存到 NVS" : "保存失败", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 146, "点击任意处完成", TF_SMALL);
   }
 }
 

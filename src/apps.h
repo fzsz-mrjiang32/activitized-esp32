@@ -6,6 +6,7 @@ extern const App authApp;
 extern const App clockApp;
 extern const App filesApp;
 extern const App musicApp;
+extern const App weatherApp;
 extern const App wifiApp;
 extern const App syncApp;
 extern const App readerApp;

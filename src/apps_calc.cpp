@@ -277,37 +277,26 @@ static void calcActivate(CalcState* s, const CKey& k) {
 
 static const int CK_X0 = 4, CK_Y0 = 96, CK_W = 36, CK_H = 23, CK_G = 2;
 
-static String tailFit(Canvas& c, const String& s, int16_t maxW, const GFXfont* f) {
-  if (uiTextW(c, s.c_str(), f) <= maxW) return s;
-  String t = s;
-  while (t.length() > 1 && uiTextW(c, (".." + t).c_str(), f) > maxW) t.remove(0, 1);
-  return ".." + t;
-}
-
 static void calcDraw(void* p, Canvas& c) {
   CalcState* s = (CalcState*)p;
   c.fillScreen(0);
 
-  // 自定义标题栏：Calc | DEG/RAD | 页切换
-  c.fillRect(0, STATUS_H, SCR_W, 18, 0);
-  uiText(c, 4, 32, "Calc", &FreeSans9pt7b);
-  c.drawRoundRect(84, 19, 42, 15, 2, 1);
-  uiCenter(c, 105, 23, s->deg ? "DEG" : "RAD", nullptr, 1);
-  c.drawRoundRect(154, 19, 42, 15, 2, 1);
-  uiCenter(c, 175, 23, s->page == 0 ? "f(x)" : "123", nullptr, 1);
+  // 顶部小工具条：DEG/RAD、页切换（App 名称已在状态栏）
+  c.drawRoundRect(104, 18, 44, 16, 4, 1);
+  txtCenter(c, 126, 30, s->deg ? "DEG" : "RAD", TF_SMALL);
+  c.drawRoundRect(152, 18, 44, 16, 4, 1);
+  txtCenter(c, 174, 30, s->page == 0 ? "f(x)" : "123", TF_SMALL);
   c.drawLine(0, 36, SCR_W - 1, 36, 1);
 
   // 表达式行（右对齐，过长保留尾部）
   String ex = s->expr.length() ? s->expr : String("0");
-  ex = tailFit(c, ex, 190, &FreeSans9pt7b);
-  int16_t ew = uiTextW(c, ex.c_str(), &FreeSans9pt7b);
-  uiText(c, 196 - ew, 55, ex.c_str(), &FreeSans9pt7b);
+  ex = txtTailFit(c, ex, 190, TF_BODY);
+  txtRight(c, 195, 56, ex.c_str(), TF_BODY);
 
   // 结果行
   if (s->showResult) {
-    String rr = tailFit(c, s->result, 190, &FreeSans12pt7b);
-    int16_t rw = uiTextW(c, rr.c_str(), &FreeSans12pt7b);
-    uiText(c, 196 - rw, 86, rr.c_str(), &FreeSans12pt7b);
+    String rr = txtTailFit(c, s->result, 190, TF_MID);
+    txtRight(c, 195, 86, rr.c_str(), TF_MID);
   }
 
   // 键盘
@@ -318,19 +307,12 @@ static void calcDraw(void* p, Canvas& c) {
     int y = CK_Y0 + row * (CK_H + CK_G);
     const CKey& k = tab[i];
     bool accent = (k.act == CA_EQ);
-    c.fillRect(x, y, CK_W, CK_H, accent ? 1 : 0);
-    c.drawRoundRect(x, y, CK_W, CK_H, 3, 1);
-    uint8_t sz = (strlen(k.label) == 1) ? 2 : 1;
-    int16_t tw = (int16_t)strlen(k.label) * (sz == 2 ? 12 : 6);
-    c.setFont((const GFXfont*)nullptr);
-    c.setTextSize(sz);
-    c.setTextColor(accent ? 0 : 1);
-    c.setCursor(x + (CK_W - tw) / 2, y + (CK_H - (sz == 2 ? 14 : 8)) / 2);
-    c.print(k.label);
+    bool single = (strlen(k.label) == 1);
+    if (accent) c.fillRoundRect(x, y, CK_W, CK_H, 4, 1);
+    else        c.drawRoundRect(x, y, CK_W, CK_H, 4, 1);
+    if (single) txtCenter(c, x + CK_W / 2, y + 16, k.label, TF_MID, accent ? 0 : 1);
+    else        txtCenter(c, x + CK_W / 2, y + 15, k.label, TF_SMALL, accent ? 0 : 1);
   }
-  c.setTextColor(1);
-  c.setTextSize(1);
-  c.setFont((const GFXfont*)nullptr);
 }
 
 static bool calcEvent(void* p, const Event& e) {
@@ -345,9 +327,9 @@ static bool calcEvent(void* p, const Event& e) {
   }
   if (e.type != Event::TAP) return false;
 
-  // 标题栏：DEG/RAD、页切换
-  if (e.y >= STATUS_H && e.y <= 38) {
-    if (e.x >= 82 && e.x <= 130) { s->deg = !s->deg; return true; }
+  // 顶部工具条：DEG/RAD、页切换
+  if (e.y >= APP_Y && e.y <= 36) {
+    if (e.x >= 102 && e.x <= 150) { s->deg = !s->deg; return true; }
     if (e.x >= 150 && e.x <= 198) { s->page ^= 1; return true; }
     return false;
   }

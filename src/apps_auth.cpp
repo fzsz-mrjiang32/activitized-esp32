@@ -38,10 +38,10 @@ static void* authCreate() {
   s->pin = authPinGet();
   if (s->pin.length() == PIN_LEN) {
     s->phase = PH_ENTER;
-    s->msg = "Enter PIN";
+    s->msg = "输入 PIN 解锁";
   } else {
     s->phase = PH_SET;
-    s->msg = "Set a 4-digit PIN";
+    s->msg = "请设置 4 位 PIN";
   }
   return s;
 }
@@ -54,7 +54,7 @@ static void authSubmit(AuthState* s) {
     s->first = s->input;
     s->input = "";
     s->phase = PH_CONFIRM;
-    s->msg = "Confirm PIN";
+    s->msg = "再次输入确认";
   } else if (s->phase == PH_CONFIRM) {
     if (s->input == s->first) {
       authPinSet(s->input);
@@ -64,25 +64,26 @@ static void authSubmit(AuthState* s) {
       s->first = "";
       s->input = "";
       s->phase = PH_SET;
-      s->msg = "Mismatch! Set PIN again";
+      s->msg = "两次不一致，请重新设置";
     }
   } else if (s->phase == PH_ENTER) {
     if (s->input == s->pin) {
       authEnterView(s);
     } else {
       s->input = "";
-      s->msg = "Wrong PIN, try again";
+      s->msg = "PIN 错误，请重试";
     }
   }
 }
 
+static const int PK_X0 = 27, PK_Y0 = 100, PK_W = 46, PK_H = 20, PK_GX = 4, PK_GY = 2;
+
 static int authPinKeyAt(int16_t x, int16_t y) {
   // 3x4 键盘：1..9 / CLR 0 DEL
-  const int x0 = 27, y0 = 104, w = 46, h = 21, gx = 4, gy = 2;
   for (int r = 0; r < 4; r++) {
     for (int c = 0; c < 3; c++) {
-      int kx = x0 + c * (w + gx), ky = y0 + r * (h + gy);
-      if (x >= kx && x < kx + w && y >= ky && y < ky + h) return r * 3 + c;
+      int kx = PK_X0 + c * (PK_W + PK_GX), ky = PK_Y0 + r * (PK_H + PK_GY);
+      if (x >= kx && x < kx + PK_W && y >= ky && y < ky + PK_H) return r * 3 + c;
     }
   }
   return -1;
@@ -90,38 +91,36 @@ static int authPinKeyAt(int16_t x, int16_t y) {
 
 static void authDrawPin(AuthState* s, Canvas& c) {
   c.fillScreen(0);
-  uiTitle(c, "Authenticator");
-  const char* sub = (s->phase == PH_SET) ? "Create PIN" :
-                    (s->phase == PH_CONFIRM) ? "Confirm PIN" : "Unlock";
-  uiCenter(c, SCR_W / 2, 54, sub, &FreeSans9pt7b);
+  const char* sub = (s->phase == PH_SET) ? "设置解锁密码" :
+                    (s->phase == PH_CONFIRM) ? "确认解锁密码" : "身份验证器";
+  txtCenter(c, SCR_W / 2, 36, sub, TF_BODY);
 
   // 4 个密码格
-  const int bw = 22, bh = 24, gap = 8;
+  const int bw = 24, bh = 26, gap = 10;
   int x0 = (SCR_W - (PIN_LEN * bw + (PIN_LEN - 1) * gap)) / 2;
   for (int i = 0; i < PIN_LEN; i++) {
     int x = x0 + i * (bw + gap);
-    c.fillRect(x, 60, bw, bh, 0);
-    c.drawRect(x, 60, bw, bh, 1);
+    c.drawRoundRect(x, 46, bw, bh, 4, 1);
     if (i < (int)s->input.length()) {
-      c.fillCircle(x + bw / 2, 60 + bh / 2, 4, 1);
+      c.fillCircle(x + bw / 2, 46 + bh / 2, 4, 1);
     }
   }
-  uiCenter(c, SCR_W / 2, 96, s->msg.c_str(), nullptr, 1);
+  String m = txtEllipsize(c, s->msg, 190, TF_SMALL);
+  txtCenter(c, SCR_W / 2, 92, m.c_str(), TF_SMALL);
 
   // 键盘
-  const int kx0 = 27, ky0 = 104, kw = 46, kh = 21, gx = 4, gy = 2;
   const char* labels[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","DEL"};
   for (int i = 0; i < 12; i++) {
     int r = i / 3, col = i % 3;
-    int x = kx0 + col * (kw + gx), y = ky0 + r * (kh + gy);
-    c.drawRoundRect(x, y, kw, kh, 3, 1);
+    int x = PK_X0 + col * (PK_W + PK_GX), y = PK_Y0 + r * (PK_H + PK_GY);
     bool digit = !(i == 9 || i == 11);
-    c.setFont((const GFXfont*)nullptr);
-    c.setTextSize(digit ? 2 : 1);
-    c.setTextColor(1);
-    int tw = (int)strlen(labels[i]) * (digit ? 12 : 6);
-    c.setCursor(x + (kw - tw) / 2, y + (kh - (digit ? 14 : 8)) / 2);
-    c.print(labels[i]);
+    if (digit) {
+      c.fillRoundRect(x, y, PK_W, PK_H, 4, 1);
+      txtCenter(c, x + PK_W / 2, y + 15, labels[i], TF_BODY, 0);
+    } else {
+      c.drawRoundRect(x, y, PK_W, PK_H, 4, 1);
+      txtCenter(c, x + PK_W / 2, y + 14, labels[i], TF_SMALL);
+    }
   }
 }
 
@@ -136,11 +135,11 @@ static int totpSegFor(const TotpItem* it, time_t now) {
 
 static void authDrawView(AuthState* s, Canvas& c) {
   c.fillScreen(0);
-  uiTitle(c, "Authenticator");
   int n = totpCount();
   if (n == 0) {
-    uiCenter(c, SCR_W / 2, 96, "No tokens", &FreeSans12pt7b);
-    uiCenter(c, SCR_W / 2, 120, "Put tokens in /sdcard/totp.txt", &FreeSans9pt7b);
+    txtCenter(c, SCR_W / 2, 84, "暂无令牌", TF_MID);
+    txtCenter(c, SCR_W / 2, 112, "在 /totp.txt 写入令牌", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 130, "格式见 README", TF_SMALL);
     return;
   }
   if (s->idx >= n) s->idx = 0;
@@ -154,13 +153,12 @@ static void authDrawView(AuthState* s, Canvas& c) {
   uint32_t code = keyOk ? totpGenerate(key, klen, counter, it->digits ? it->digits : 6) : 0;
 
   // 账号名过长则截断
-  String issuer = uiEllipsize(c, it->issuer, 170, &FreeSans9pt7b);
-  uiText(c, 6, 50, issuer.c_str(), &FreeSans9pt7b);
+  String issuer = txtEllipsize(c, it->issuer, 156, TF_BODY);
+  txtDraw(c, 6, 36, issuer.c_str(), TF_BODY);
 
   char idxBuf[16];
   snprintf(idxBuf, sizeof(idxBuf), "%d/%d", s->idx + 1, n);
-  int16_t iw = uiTextW(c, idxBuf, &FreeSans9pt7b);
-  uiText(c, SCR_W - 6 - iw, 50, idxBuf, &FreeSans9pt7b);
+  txtRight(c, SCR_W - 6, 34, idxBuf, TF_SMALL);
 
   char codeBuf[16];
   if (keyOk) {
@@ -169,21 +167,21 @@ static void authDrawView(AuthState* s, Canvas& c) {
   } else {
     snprintf(codeBuf, sizeof(codeBuf), "--");
   }
-  uiCenter(c, SCR_W / 2, 106, codeBuf, &FreeSansBold24pt7b);
+  txtCenter(c, SCR_W / 2, 96, codeBuf, TF_HUGE);
 
   // 倒计时条：3 段
-  const int barW = 138, barH = 8, barX = (SCR_W - barW) / 2, barY = 118;
+  const int barW = 138, barH = 8, barX = (SCR_W - barW) / 2, barY = 110;
   int seg = totpSegFor(it, now);
   int gap = 3;
   int bw = (barW - gap * 2) / 3;
   for (int i = 0; i < 3; i++) {
     int x = barX + i * (bw + gap);
-    if (i < seg) c.fillRect(x, barY, bw, barH, 1);
-    else c.drawRect(x, barY, bw, barH, 1);
+    if (i < seg) c.fillRoundRect(x, barY, bw, barH, 2, 1);
+    else c.drawRoundRect(x, barY, bw, barH, 2, 1);
   }
 
-  uiCenter(c, SCR_W / 2, 160, "tap / swipe: next token", &FreeSans9pt7b);
-  uiCenter(c, SCR_W / 2, 182, "BOOT: next  2xBOOT: exit", nullptr, 1);
+  txtCenter(c, SCR_W / 2, 158, "点按 / 左右滑动切换令牌", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 182, "BOOT 下一个   2xBOOT 返回", TF_SMALL);
 }
 
 static void authDraw(void* p, Canvas& c) {

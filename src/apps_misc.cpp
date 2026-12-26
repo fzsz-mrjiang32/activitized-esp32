@@ -4,11 +4,12 @@
 #include "power.h"
 #include "net.h"
 #include "store.h"
+#include "keyboard.h"
 #include <time.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-// ============================== Clock ==============================
+// ============================== 时钟 ==============================
 struct ClockState { int lastMin = -1; };
 
 static void* clockCreate() { return new ClockState(); }
@@ -19,17 +20,24 @@ static void clockDraw(void*, Canvas& c) {
   struct tm t;
   localtime_r(&now, &t);
 
-  char hm[12], date[32];
+  char hm[12], date[48];
   snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
-  static const char* wd[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-  snprintf(date, sizeof(date), "%s  %04d-%02d-%02d",
-           wd[t.tm_wday % 7], t.tm_year + 1900, t.tm_mon + 1, t.tm_mday);
+  static const char* wd[] = {"周日", "周一", "周二", "周三", "周四", "周五", "周六"};
+  snprintf(date, sizeof(date), "%04d年%02d月%02d日  %s",
+           t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, wd[t.tm_wday % 7]);
 
   c.fillScreen(0);
-  uiTitle(c, "Clock");
-  uiCenter(c, SCR_W / 2, 118, hm, &FreeSansBold24pt7b);
-  uiCenter(c, SCR_W / 2, 156, date, &FreeSans9pt7b);
-  c.drawLine(48, 172, 152, 172, 1);
+  // 极简大时间
+  txtCenter(c, SCR_W / 2, 102, hm, TF_HUGE);
+  c.drawLine(56, 114, 144, 114, 1);
+  String ds = txtEllipsize(c, String(date), 184, TF_BODY);
+  txtCenter(c, SCR_W / 2, 140, ds.c_str(), TF_BODY);
+
+  // 电量与网络摘要
+  char st[40];
+  snprintf(st, sizeof(st), "电量 %u%%  %s", (unsigned)powerBatteryPercent(),
+           powerCharging() ? "充电中" : (netConnected() ? "WiFi 已连接" : "离线"));
+  txtCenter(c, SCR_W / 2, 174, st, TF_SMALL);
 }
 
 static bool clockEvent(void* s, const Event& e) {
@@ -49,7 +57,7 @@ const App clockApp = {
   clockDraw, clockEvent, 250
 };
 
-// ============================ Stopwatch ============================
+// ============================== 秒表 ==============================
 struct SwState {
   bool running = false;
   uint32_t startMs = 0;
@@ -69,11 +77,17 @@ static void swDraw(void* p, Canvas& c) {
   snprintf(buf, sizeof(buf), "%02lu:%02lu",
            (unsigned long)(sec / 60), (unsigned long)(sec % 60));
   c.fillScreen(0);
-  uiTitle(c, "Stopwatch");
-  uiCenter(c, SCR_W / 2, 96, buf, &FreeSansBold24pt7b);
-  uiButton(c, 12, 122, 84, 36, s->running ? "STOP" : "START", s->running);
-  uiButton(c, 104, 122, 84, 36, "RESET", false);
-  uiCenter(c, SCR_W / 2, 183, "BOOT: start/stop  2xBOOT: back", nullptr, 1);
+  txtCenter(c, SCR_W / 2, 86, buf, TF_HUGE);
+
+  // 两个大按钮
+  bool filled = s->running;
+  c.fillRoundRect(12, 106, 84, 38, 5, filled ? 1 : 0);
+  c.drawRoundRect(12, 106, 84, 38, 5, 1);
+  txtCenter(c, 54, 131, s->running ? "暂停" : "开始", TF_BODY, filled ? 0 : 1);
+  c.drawRoundRect(104, 106, 84, 38, 5, 1);
+  txtCenter(c, 146, 131, "重置", TF_BODY);
+
+  txtCenter(c, SCR_W / 2, 170, "BOOT 开始/暂停   2xBOOT 返回", TF_SMALL);
 }
 
 static void* swCreate() { return new SwState(); }
@@ -93,12 +107,10 @@ static bool swToggle(SwState* s) {
 
 static bool swEvent(void* p, const Event& e) {
   SwState* s = (SwState*)p;
-  if (e.type == Event::KEY) return swToggle(s);   // BOOT 单击 = 开始/暂停
+  if (e.type == Event::KEY) return swToggle(s);
   if (e.type == Event::TAP) {
-    if (e.y >= 118 && e.y <= 162) {
-      if (e.x >= 8 && e.x < 100) {
-        return swToggle(s);
-      }
+    if (e.y >= 104 && e.y <= 146) {
+      if (e.x >= 10 && e.x < 100) return swToggle(s);
       if (e.x >= 100 && e.x < 192) {
         s->running = false;
         s->accumMs = 0;
@@ -122,39 +134,54 @@ const App stopwatchApp = {
   swDraw, swEvent, 100
 };
 
-// ============================== Battery ==============================
-struct BattState { uint8_t pct = 0; uint16_t mv = 0; bool dirty = true; };
+// ============================== 电量 ==============================
+struct BattState { uint8_t pct = 0; uint16_t mv = 0; bool chg = false; };
+
+static void battRefresh(BattState* s) {
+  s->mv = powerBatteryMilliVolts();
+  s->pct = powerBatteryPercent();
+  s->chg = powerCharging();
+}
 
 static void battDraw(void* p, Canvas& c) {
   BattState* s = (BattState*)p;
   c.fillScreen(0);
-  uiTitle(c, "Battery");
-  char big[8], vt[16];
+
+  char big[8], vt[24];
   snprintf(big, sizeof(big), "%u%%", (unsigned)s->pct);
-  snprintf(vt, sizeof(vt), "%u.%02u V", (unsigned)(s->mv / 1000), (unsigned)((s->mv % 1000) / 10));
-  uiCenter(c, SCR_W / 2, 88, big, &FreeSansBold24pt7b);
+  snprintf(vt, sizeof(vt), "%u.%02u V    %u mV", (unsigned)(s->mv / 1000),
+           (unsigned)((s->mv % 1000) / 10), (unsigned)s->mv);
+  txtCenter(c, SCR_W / 2, 62, big, TF_HUGE);
+  txtCenter(c, SCR_W / 2, 86, vt, TF_BODY);
 
-  // 大电池图标
-  int x = 34, y = 102, w = 118, h = 40;
-  c.drawRect(x, y, w, h, 1);
-  c.drawRect(x + 2, y + 2, w - 4, h - 4, 1);
-  c.fillRect(x + w, y + 10, 5, h - 20, 1);
-  int inner = w - 8;
-  int fill = inner * s->pct / 100;
-  if (fill > 0) c.fillRect(x + 4, y + 4, fill, h - 8, 1);
+  // 大电池
+  int x = 30, y = 98, w = 130, h = 38;
+  c.drawRoundRect(x, y, w, h, 5, 1);
+  c.fillRoundRect(x + 2, y + 2, w - 4, h - 4, 3, 0);
+  c.drawRoundRect(x + 2, y + 2, w - 4, h - 4, 3, 1);
+  c.fillRect(x + w, y + 11, 5, h - 22, 1);
+  int inner = w - 10;
+  int fill = inner * (int)s->pct / 100;
+  if (fill > 0) c.fillRoundRect(x + 5, y + 5, fill, h - 10, 3, 1);
 
-  uiCenter(c, SCR_W / 2, 166, vt, &FreeSans9pt7b);
-
-  // 估算续航仅供娱乐/参考
-  char info[40];
-  snprintf(info, sizeof(info), "4.2V=100%%  3.3V=0%%");
-  uiCenter(c, SCR_W / 2, 184, info, nullptr, 1);
+  if (s->chg) {
+    // 充电闪电
+    uint8_t col = (fill > inner / 2) ? 0 : 1;
+    int bx = x + w / 2, by = y + 7;
+    c.drawLine(bx + 3, by, bx - 4, by + 12, col);
+    c.drawLine(bx - 4, by + 12, bx + 3, by + 12, col);
+    c.drawLine(bx + 3, by + 12, bx - 2, by + 24, col);
+    txtCenter(c, SCR_W / 2, 158, "充电中", TF_BODY);
+  } else {
+    txtCenter(c, SCR_W / 2, 158, "使用电池", TF_BODY);
+  }
+  txtCenter(c, SCR_W / 2, 180, "电量按锂电 OCV 曲线估算，已做滤波防跳变", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 196, "BOOT 刷新   2xBOOT 返回", TF_SMALL);
 }
 
 static void* battCreate() {
   BattState* s = new BattState();
-  s->mv = powerBatteryMilliVolts();
-  s->pct = powerBatteryPercent();
+  battRefresh(s);
   return s;
 }
 static void battDestroy(void* p) { delete (BattState*)p; }
@@ -162,15 +189,14 @@ static void battDestroy(void* p) { delete (BattState*)p; }
 static bool battEvent(void* p, const Event& e) {
   BattState* s = (BattState*)p;
   if (e.type == Event::TAP || e.type == Event::KEY) {
-    s->mv = powerBatteryMilliVolts();
-    s->pct = powerBatteryPercent();
+    battRefresh(s);
     return true;
   }
   if (e.type == Event::TICK) {
-    uint8_t pct = powerBatteryPercent();
-    uint16_t mv = powerBatteryMilliVolts();
-    if (pct == s->pct && abs((int)mv - (int)s->mv) < 10) return false;
-    s->pct = pct; s->mv = mv;
+    BattState n;
+    battRefresh(&n);
+    if (n.pct == s->pct && n.chg == s->chg && abs((int)n.mv - (int)s->mv) < 10) return false;
+    *s = n;
     return true;
   }
   return false;
@@ -178,23 +204,22 @@ static bool battEvent(void* p, const Event& e) {
 
 const App batteryApp = {
   "battery", battCreate, battDestroy, nullptr, nullptr,
-  battDraw, battEvent, 2000
+  battDraw, battEvent, 1000
 };
 
-// =============================== Power ===============================
+// =============================== 关机 ===============================
 static void powerDraw(void*, Canvas& c) {
   c.fillScreen(0);
-  uiTitle(c, "Power");
-  uiCenter(c, SCR_W / 2, 62, "Hold PWR key 1.5s", &FreeSans9pt7b);
-  uiCenter(c, SCR_W / 2, 80, "to shut down", &FreeSans9pt7b);
-  uiButton(c, 34, 104, 132, 40, "POWER OFF", true);
-  uiCenter(c, SCR_W / 2, 166, "or tap the button above", nullptr, 1);
+  txtCenter(c, SCR_W / 2, 52, "长按 PWR 键 1.5 秒", TF_BODY);
+  txtCenter(c, SCR_W / 2, 74, "即可关机", TF_BODY);
+  c.fillRoundRect(38, 96, 124, 44, 6, 1);
+  txtCenter(c, SCR_W / 2, 124, "立即关机", TF_BODY, 0);
+  txtCenter(c, SCR_W / 2, 166, "点击上方按钮也可关机", TF_SMALL);
 }
 
 static bool powerEvent(void*, const Event& e) {
   if (e.type == Event::TAP) {
-    g_powerOffReq = true;
-    return false;
+    if (e.y >= 92 && e.y <= 144) { g_powerOffReq = true; return true; }
   }
   return false;
 }
@@ -204,45 +229,16 @@ const App powerApp = {
   powerDraw, powerEvent, 0
 };
 
-// =============================== About ===============================
+// =============================== 关于 ===============================
 struct AboutState {
   ScrollView view;
+  String text;
+  bool wrapped = false;
 };
-
-static String& aboutTextRef() {
-  static String t;
-  return t;
-}
 
 static void aboutDestroy(void* p) { delete (AboutState*)p; }
 
-static void aboutDraw(void* p, Canvas& c) {
-  AboutState* s = (AboutState*)p;
-  if (s->view.lineCount() == 0) {
-    s->view.wrap(c, aboutTextRef(), 180, &FreeSans9pt7b);
-  }
-  c.fillScreen(0);
-  uiTitle(c, "About");
-  s->view.draw(c, 8, 40, 184, 152, 14, &FreeSans9pt7b);
-}
-
-static bool aboutEvent(void* p, const Event& e) {
-  AboutState* s = (AboutState*)p;
-  if (e.type == Event::SWIPE) {
-    s->view.scrollBy(e.dy < 0 ? 3 : -3);
-    return true;
-  }
-  if (e.type == Event::TAP) {
-    if (e.y > 128) s->view.scrollBy(4); else s->view.scrollBy(-4);
-    return true;
-  }
-  if (e.type == Event::KEY)  { s->view.scrollBy(4);  return true; }   // BOOT 单击：下翻
-  if (e.type == Event::KEY2) { s->view.scrollBy(-4); return true; }   // PWR 短按：上翻
-  return false;
-}
-
-// 上面的 aboutCreate 先用占位；这里重新实现更直接的版本
-static void* aboutCreateReal() {
+static void* aboutCreate() {
   AboutState* s = new AboutState();
   time_t now = time(nullptr);
   struct tm t;
@@ -250,39 +246,68 @@ static void* aboutCreateReal() {
   char ts[32];
   snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d",
            t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min);
-  String& txt = aboutTextRef();
-  txt = "";
-  txt.reserve(700);
+  String txt;
+  txt.reserve(1200);
   txt += "Activitized ePaper\n";
-  txt += "ESP32-S3 200x200 e-ink\n\n";
-  txt += "Time: "; txt += ts; txt += "\n";
-  txt += "Heap: "; txt += String((unsigned)(ESP.getFreeHeap() / 1024)); txt += " KB\n";
-  txt += "PSRAM: "; txt += String((unsigned)(ESP.getPsramSize() / 1024)); txt += " KB\n";
-  txt += "Flash: "; txt += String((unsigned)(ESP.getFlashChipSize() / 1024)); txt += " KB\n";
-  if (sdReady()) { txt += "SD: "; txt += String((unsigned long)sdSizeMB()); txt += " MB\n"; }
-  else txt += "SD: not mounted\n";
-  if (netConnected()) { txt += "WiFi: "; txt += netIP(); txt += "\n"; }
-  else txt += "WiFi: offline\n";
-  txt += "TOTP tokens: "; txt += String(totpCount()); txt += "\n";
-  txt += "__\n";
-  txt += "SD files:\n";
-  txt += "/totp.txt  tokens\n";
-  txt += "  Issuer:BASE32SECRET\n";
-  txt += "  or otpauth://totp/...\n";
-  txt += "/notes.txt  Notes text\n";
-  txt += "/readme.txt  Reader text\n";
-  txt += "*.mp3  Music player\n\n";
-  txt += "Controls:\n";
-  txt += "- Tap: select / next\n";
-  txt += "- Swipe up/down: scroll\n";
-  txt += "- BOOT click: next / confirm\n";
-  txt += "- BOOT double: back\n";
-  txt += "- PWR short: prev / mode\n";
-  txt += "- Hold PWR: power off\n";
+  txt += "ESP32-S3 200x200 墨水屏\n\n";
+  txt += String("时间: ") + ts + "\n";
+  txt += String("内存: ") + String((unsigned)(ESP.getFreeHeap() / 1024)) + " KB\n";
+  txt += String("PSRAM: ") + String((unsigned)(ESP.getPsramSize() / 1024)) + " KB\n";
+  txt += String("Flash: ") + String((unsigned)(ESP.getFlashChipSize() / 1024)) + " KB\n";
+  if (sdReady()) txt += String("SD: ") + String((unsigned long)sdSizeMB()) + " MB\n";
+  else txt += "SD: " + String(sdStatusText()) + "\n";
+  if (netConnected()) txt += String("WiFi: ") + netIP() + "\n";
+  else txt += "WiFi: 未连接\n";
+  txt += String("TOTP 令牌: ") + String(totpCount()) + "\n";
+  txt += String("电量: ") + String((unsigned)powerBatteryPercent()) + "%\n\n";
+
+  txt += "SD 卡文件（根目录）\n";
+  txt += "totp.txt: 令牌，每行 Issuer:Secret 或 otpauth://...\n";
+  txt += "notes.txt: 笔记\n";
+  txt += "readme.txt: 阅读器文本\n";
+  txt += "*.mp3: 本地音乐\n";
+  txt += "注意: SD 卡需为 FAT32（不支持 exFAT/NTFS）\n\n";
+
+  txt += "操作说明\n";
+  txt += "触摸: 点击/滑动\n";
+  txt += "BOOT 单击: 确认/下一页\n";
+  txt += "BOOT 双击: 返回\n";
+  txt += "PWR 短按: 功能键/上一页\n";
+  txt += "PWR 长按: 关机\n";
+  txt += "在线听歌: 音乐 -> 在线 -> 搜索歌手/歌名\n";
+  txt += "天气: 点城市名可改城市（支持拼音）\n";
+  txt += "中文输入: 键盘左下切换 中/EN\n";
+  s->text = txt;
   return s;
 }
 
+static void aboutDraw(void* p, Canvas& c) {
+  AboutState* s = (AboutState*)p;
+  c.fillScreen(0);
+  if (!s->wrapped) {
+    s->view.wrap(c, s->text, 182, TF_SMALL);
+    s->wrapped = true;
+  }
+  s->view.draw(c, 8, 18, 184, 168, 15, TF_SMALL);
+  txtCenter(c, SCR_W / 2, 197, "BOOT/PWR 翻页   2xBOOT 返回", TF_SMALL);
+}
+
+static bool aboutEvent(void* p, const Event& e) {
+  AboutState* s = (AboutState*)p;
+  if (e.type == Event::SWIPE) {
+    s->view.scrollBy(e.dy < 0 ? 4 : -4);
+    return true;
+  }
+  if (e.type == Event::TAP) {
+    if (e.y > 128) s->view.scrollBy(5); else s->view.scrollBy(-5);
+    return true;
+  }
+  if (e.type == Event::KEY)  { s->view.scrollBy(5);  return true; }
+  if (e.type == Event::KEY2) { s->view.scrollBy(-5); return true; }
+  return false;
+}
+
 const App aboutApp = {
-  "about", aboutCreateReal, aboutDestroy, nullptr, nullptr,
+  "about", aboutCreate, aboutDestroy, nullptr, nullptr,
   aboutDraw, aboutEvent, 0
 };

@@ -120,6 +120,9 @@ void loop() {
 
   bool changed = mgr.tick(millis());
 
+  // 电池采样 / 充电检测 / 电量平滑（内部每 500ms 采一次）
+  powerLoop();
+
   // 网络状态机（自动重连 / 连上后自动 NTP 对时并写 RTC）
   static uint32_t lastNetMs = 0;
   if (millis() - lastNetMs >= 100) {

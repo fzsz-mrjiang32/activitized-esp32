@@ -36,7 +36,10 @@
 #define PIN_SD_CLK    39
 #define PIN_SD_CMD    41
 #define PIN_SD_D0     40
+// SD_MOUNT 只用于 SD_MMC.begin 的挂载点；SD_MMC.open()/FS 层会自动加挂载点前缀，
+// 所以应用层路径统一用 SD_ROOT("/") 开头（例如 "/totp.txt"）。
 #define SD_MOUNT      "/sdcard"
+#define SD_ROOT       "/"
 
 // ---- 音频 ES8311 / I2S（见官方 board_cfg.h 的 S3_ePaper_1_54）----
 #define PIN_AUDIO_PWR 42   // 音频电源，低电平开、高电平关
@@ -57,6 +60,5 @@
 #define TOUCH_INVERT_Y 0
 
 // ---- 布局 / 交互参数 ----
-#define STATUS_H      18     // 顶部状态栏高度，App 内容从 y>=STATUS_H 开始画
 #define PWR_LONG_MS   1500   // PWR 长按关机时间
 #define PIN_LEN       4      // Authenticator 密码位数
