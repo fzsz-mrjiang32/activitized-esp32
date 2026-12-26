@@ -25,6 +25,8 @@ class Canvas : public Adafruit_GFX {
   void fillScreen(uint16_t color) override;
 
   bool pixel(int16_t x, int16_t y) const;
+  // 原始位图（每行 25 字节，MSB 在左，1=黑），供显示驱动整帧拷贝
+  const uint8_t* raw() const { return _buf; }
   // 与上一帧比较，返回所有不同像素的包围盒；无变化时返回空 Rect
   Rect diff(const Canvas& prev) const;
 

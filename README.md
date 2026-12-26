@@ -1,61 +1,72 @@
-# ePaper Touch Example — Activity 栈 + 差分刷屏 + TOTP
+# Activitized ePaper — ESP32-S3 200×200 电子墨水屏小系统
 
-适配 **Waveshare ESP32-S3-Touch-ePaper-1.54 (V2)**（200×200，FT6336 触摸，PCF85063 RTC）。
-只演示三件事：Activity 栈怎么组织、墨水屏怎么只刷变化的部分、TOTP 怎么挂上去。
-触摸只做**单击（按下沿）**，不做手势；整屏都是热区，小屏不用精细命中。
+适配 **Waveshare ESP32-S3-Touch-ePaper-1.54 (V2)**（200×200 墨水屏，FT6336 触摸，
+PCF85063 RTC，ES8311 音频，SDMMC 1-bit SD 卡）。
 
-## 文件
+## 功能
+
+- **2×2 分页 Launcher**：64px 图标，4 页；左右滑动 / BOOT 单击下一页、PWR 短按上一页。
+- **状态栏**：时间、WiFi 信号、电池电量（ADC 4 号脚 1:2 分压）。
+- **软键盘**：不直接点小键；滑动或点击画面四向移动高亮，点**画面中央**确认高亮键。
+  BOOT 单击=确认，PWR 短按=退格，BOOT 双击=返回。
+- **WiFi + NTP**：扫描/连接/保存凭据（NVS），连上后自动 `configTzTime` 对时并写回 RTC。
+- **Authenticator**：TOTP 令牌从 SD 卡 `/totp.txt` 读取；4 位 PIN 保护（NVS 保存，
+  设置里可清除重设）；支持多位/周期/otpauth 链接。
+- **计算器**：表达式输入 + 递归下降求值；加减乘除、括号、幂、百分比、
+  sin/cos/tan/asin/acos/atan/ln/log/sqrt/abs、π/e、ANS、DEG/RAD、两页键盘。
+- **文件浏览器 + 阅读器 + 笔记（软键盘编辑保存到 SD）**。
+- **MP3 播放器**：minimp3 解码 + ES8311/I2S；递归扫描 `/sdcard` 下 `.mp3`。
+- **秒表、电池信息、触摸校准、设置、关于、关机**。
+- **刷新**：逐条移植官方 SSD1681 驱动（LUT/局刷波形），开机全刷一次，之后全部整帧局刷（约 0.3s）。
+
+## 物理按键
+
+| 操作 | 作用 |
+|---|---|
+| BOOT 单击 | `Event::KEY`，留给当前 App（确认 / 翻页 / 启动秒表 / 计算等） |
+| BOOT 双击 | `Event::BACK` 返回上一级（软键盘打开时先关键盘） |
+| PWR 短按 | `Event::KEY2`，留给当前 App（退格 / 上一页 / 切换计算器页等） |
+| PWR 长按 1.5s | 关机（屏休眠 + 释放电池锁存） |
+
+冷启动电池供电时需要按住 PWR 到芯片启动（看到 LED / 串口输出）再松手，
+固件启动第一时间把 GPIO17 拉高自锁，之后无需再按。
+
+## 触摸校准
+
+设置 → **Touch Cal**，依次点屏幕上的 3 个十字，自动解出 raw→屏幕 的 2×3 仿射矩阵并保存到 NVS，
+可修正偏移、缩放、XY 交换、镜像。BOOT 单击进入高亮项，PWR 短按切换项。
+
+## SD 卡文件
+
+| 路径 | 说明 |
+|---|---|
+| `/totp.txt` | 每行 `Issuer:Base32Secret` 或 `otpauth://totp/...`，`#` 为注释 |
+| `/readme.txt` | Reader 默认文本（最长 12KB） |
+| `/notes.txt` | Notes 编辑内容（最长 4KB） |
+| `*.mp3` | Music / Files 播放，任意子目录（最多 32 首） |
+
+## 源码结构
 
 | 文件 | 作用 |
 |---|---|
-| `src/config.h` | 全部引脚、触摸方向宏、刷屏阈值 |
-| `src/canvas.{h,cpp}` | 1-bit 画布（5KB），继承 Adafruit_GFX，含 `diff()` |
-| `src/display.{h,cpp}` | GxEPD2 封装：全刷/局刷判定、残影计数 |
-| `src/touch.{h,cpp}` | FT6336 读点，按下沿触发，坐标映射到 0..199 |
-| `src/rtc.{h,cpp}` | PCF85063 读/写时间（BCD） |
-| `src/totp.{h,cpp}` | Base32 + HMAC-SHA1 动态截断（mbedtls） |
-| `src/app.h` `src/manager.cpp` | `App` 函数表 + `AppManager` 栈（push/pop/tick/dispatch） |
-| `src/apps.{h,cpp}` | Launcher（两行大按钮）、TOTP（多账号、点一下切换）、Clock |
-| `src/main.cpp` | setup/loop：触摸、BOOT 键返回、tick、重绘 |
+| `src/config.h` | 引脚、时区、按键时长等 |
+| `src/canvas.{h,cpp}` | 1-bit 画布，继承 Adafruit_GFX |
+| `src/display.{h,cpp}` | 官方 SSD1681 驱动移植（全刷 base image + 0.3s 局刷） |
+| `src/touch.{h,cpp}` | FT6336 触摸 + 三点校准（NVS 仿射矩阵） |
+| `src/keyboard.{h,cpp}` | 高亮导航软键盘 |
+| `src/ui.{h,cpp}` | 文本/居中/按钮/图标/状态栏/滚动视图 |
+| `src/net.{h,cpp}` | WiFi 扫描连接、NTP 对时写 RTC |
+| `src/store.{h,cpp}` | SD 卡读写、TOTP 令牌解析、PIN 存储 |
+| `src/audio.{h,cpp}` | ES8311 + I2S + minimp3 播放任务 |
+| `src/totp.{h,cpp}` | Base32 + HMAC-SHA1（PSA Crypto） |
+| `src/power.{h,cpp}` | 电池电压/电量 |
+| `src/rtc.{h,cpp}` | PCF85063 |
+| `src/apps_*.cpp` | 各应用 + 启动器 |
+| `src/main.cpp` | setup/loop：触摸、按键状态机、刷新 |
 
-## 跑起来
+## 构建 / 烧录
 
-1. 用 PlatformIO 打开（`platformio.ini` 已配好 GxEPD2 和 Adafruit GFX）。
-2. 烧进去。首次上电会先全刷一次（约 2s），显示 `APPS` 两行。
-3. 点 "TOTP" 这一行进入，点任意位置切换账号；按 **BOOT 键返回**。
-4. TOTP 里的 `DEMO-A / DEMO-B` 是示例密钥，改成自己的 base32 串即可。
-
-## 三个关键点
-
-**1. 刷新策略（`display.cpp`）**
-
+```bash
+~/.platformio/penv/bin/pio run -e esp32s3 -j 8
+~/.platformio/penv/bin/pio run -e esp32s3 -t upload --upload-port /dev/ttyACM0
 ```
-dirty = canvas.diff(prev)                 // 整屏没变 -> 不刷
-if 面积 > 35% 或 连续局刷 >= 12 次 -> 全刷 2s
-else                              -> 局刷 0.3~0.4s
-```
-
-推像素走的是 `_epd.drawPixel()` + `_epd.display(!full)`，全用 GxEPD2 的公开 API，
-不需要动它的内部缓冲。`_partialCount` 到上限强制全刷，专门治墨水屏残影。
-TOTP 的倒计时条按 5 秒分段，就是为了少触发局刷。
-
-**2. Activity 栈（`manager.cpp`）**
-
-`push()` 调旧栈顶 `pause`、新 App `create/resume`；`pop()` 调 `pause/destroy` 并恢复下层。
-`tickMs` 不为 0 的 App 会定时收到 `TICK`（TOTP/Clock = 1000ms，Launcher = 0）。
-`Event::BACK` 由 BOOT 键产生，统一走 `pop()`。
-
-**3. 该改的地方**
-
-- 屏型号：`display.h` 里 `typedef GxEPD2_154_D67 Panel;`，如果 wiki 的例程用的是别的驱动，换这一行；
-- 触摸方向：`config.h` 的 `TOUCH_SWAP_XY / INVERT_X / INVERT_Y`，三个宏试一下就知道；
-- 触摸坐标我按 0..199 原样映射，若读数超过 199 说明板子用的是别的分辨率配置，去掉 clamp 看原始值再定标。
-
-## 没做的（留给你）
-
-- **深睡**：`display.hibernate()` 已经写好（`epd.hibernate()` + 拉低 `EPD3V3 EN`），
-  外挂 `esp_deep_sleep_start()` + BOOT 键 ext1 唤醒即可；注意睡之前把 FT6336 写进 monitor 模式，
-  否则触摸 IC 的几百 µA 会把深睡电流全吃掉。
-- **密钥存储**：现在密钥是源码里的常量，正式用要挪到 NVS + PIN 派生密钥加密。
-- **NTP**：现在只靠 RTC / 编译时间，连 WiFi 后 `configTime()` 校一次时并写回 RTC 更稳。
-- 电池电量（GPIO4 ADC）、SHTC3 温湿度、ES8311 音频都没碰。

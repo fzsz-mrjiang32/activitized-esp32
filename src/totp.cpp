@@ -1,6 +1,6 @@
 #include "totp.h"
 #include <string.h>
-#include <mbedtls/md.h>
+#include <psa/crypto.h>
 
 static int b32val(char c) {
   if (c >= 'A' && c <= 'Z') return c - 'A';
@@ -32,15 +32,21 @@ uint32_t totpGenerate(const uint8_t* key, size_t keyLen,
   uint8_t msg[8];
   for (int i = 7; i >= 0; i--) { msg[i] = counter & 0xFF; counter >>= 8; }
 
+  // mbedTLS 4 removed the legacy mbedtls_md_hmac_* API; use PSA Crypto instead.
   uint8_t mac[20];
-  const mbedtls_md_info_t* info = mbedtls_md_info_from_type(MBEDTLS_MD_SHA1);
-  mbedtls_md_context_t ctx;
-  mbedtls_md_init(&ctx);
-  mbedtls_md_setup(&ctx, info, 1);
-  mbedtls_md_hmac_starts(&ctx, key, keyLen);
-  mbedtls_md_hmac_update(&ctx, msg, 8);
-  mbedtls_md_hmac_finish(&ctx, mac);
-  mbedtls_md_free(&ctx);
+  size_t macLen = 0;
+  psa_crypto_init();
+  psa_key_attributes_t attr = PSA_KEY_ATTRIBUTES_INIT;
+  psa_set_key_type(&attr, PSA_KEY_TYPE_HMAC);
+  psa_set_key_bits(&attr, keyLen * 8);
+  psa_set_key_usage_flags(&attr, PSA_KEY_USAGE_SIGN_MESSAGE);
+  psa_set_key_algorithm(&attr, PSA_ALG_HMAC(PSA_ALG_SHA_1));
+  psa_key_id_t keyId = 0;
+  if (psa_import_key(&attr, key, keyLen, &keyId) != PSA_SUCCESS) return 0;
+  psa_status_t st = psa_mac_compute(keyId, PSA_ALG_HMAC(PSA_ALG_SHA_1),
+                                    msg, sizeof(msg), mac, sizeof(mac), &macLen);
+  psa_destroy_key(keyId);
+  if (st != PSA_SUCCESS || macLen != sizeof(mac)) return 0;
 
   int off = mac[19] & 0x0F;              // 动态截断
   uint32_t bin = ((uint32_t)(mac[off] & 0x7F) << 24) |

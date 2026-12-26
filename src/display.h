@@ -1,23 +1,41 @@
 #pragma once
-#include <GxEPD2_BW.h>
+#include <Arduino.h>
+#include <SPI.h>
 #include "canvas.h"
 #include "config.h"
 
-// 1.54" 200x200，SSD1681 类控制器 -> GxEPD2_154_D67。
-// 如果微雪这块 V2 用的是别的驱动（看 wiki 例程里的型号），
-// 只改下面这一行类型即可。
-typedef GxEPD2_154_D67 Panel;
-
+// 1.54" 200x200 SSD1681 黑白墨水屏。
+// 驱动逐条移植自微雪官方 ESP32-S3-ePaper-1.54 仓库
+// (02_Example/Arduino/*/src/display/epaper_driver_bsp.cpp)：
+//   - 相同的初始化序列、全刷/局刷 LUT、0x37 / 0x3C / 0x22 波形命令
+//   - 开机第一帧做一次全刷建立 base image，之后每次刷新（包括整页切换）
+//     都走官方 EPD_DisplayPart()：0x24 写帧 + 0x22 0xCF 局刷，约 0.3s，
+//     不会再有全刷那种黑白闪屏。
 class EpaperDisplay {
  public:
   void begin();
-  // 把 canvas 推到屏上：自动判断全刷还是局刷。返回是否真的刷了。
+  // 把 canvas 推到屏上。首次调用（或 forceFull=true）做全刷 base image
+  // 并切到局刷模式，之后都是 0.3s 局刷。返回是否真的刷了。
   bool flush(const Canvas& c, bool forceFull = false);
   void hibernate();
 
  private:
-  GxEPD2_BW<Panel, Panel::HEIGHT> _epd{
-      Panel(PIN_EPD_CS, PIN_EPD_DC, PIN_EPD_RST, PIN_EPD_BUSY)};
-  Canvas  _prev;            // 上一帧，用来算 diff
-  uint8_t _partialCount = 0;
+  static const int kBufBytes = SCR_W * SCR_H / 8;   // 5000
+  uint8_t _buf[kBufBytes];      // 面板 RAM 布局：1=白 0=黑
+  bool _partialReady = false;
+  SPISettings _spi{40000000, MSBFIRST, SPI_MODE0};
+
+  void sendCmd(uint8_t cmd);
+  void sendData(uint8_t data);
+  void writeBytes(const uint8_t* data, int len);
+  void readBusy();
+  void setWindows(uint16_t xs, uint16_t ys, uint16_t xe, uint16_t ye);
+  void setCursor(uint16_t xs, uint16_t ys);
+  void setLut(const uint8_t* lut);
+  void turnOnDisplay();
+  void turnOnDisplayPart();
+  void epdInit();
+  void initPartial();
+  void displayBaseImage();
+  void displayPart();
 };

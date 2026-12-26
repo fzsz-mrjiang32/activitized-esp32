@@ -1,49 +1,269 @@
 #include "display.h"
-#include "config.h"
 
+// ===================== 官方波形 LUT（逐字节照抄） =====================
+// 来源：waveshareteam/ESP32-S3-ePaper-1.54
+//       02_Example/Arduino/07_BATT_PWR_Test/src/display/epaper_driver_bsp.cpp
+static const uint8_t WF_Full_1IN54[159] = {
+    0x80, 0x48, 0x40, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x40, 0x48, 0x80, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x80, 0x48, 0x40, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x40, 0x48, 0x80, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0xA, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x8, 0x1, 0x0, 0x8, 0x1, 0x0, 0x2,
+    0xA, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x0, 0x0, 0x0,
+    0x22, 0x17, 0x41, 0x0, 0x32, 0x20
+};
+
+static const uint8_t WF_PARTIAL_1IN54_0[159] = {
+    0x0, 0x40, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x80, 0x80, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x40, 0x40, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x80, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0xF, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x1, 0x1, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x0, 0x0, 0x0, 0x0, 0x0, 0x0, 0x0,
+    0x22, 0x22, 0x22, 0x22, 0x22, 0x22, 0x0, 0x0, 0x0,
+    0x02, 0x17, 0x41, 0xB0, 0x32, 0x28,
+};
+
+// ============================ 底层 SPI ============================
+void EpaperDisplay::sendCmd(uint8_t cmd) {
+  digitalWrite(PIN_EPD_DC, LOW);
+  digitalWrite(PIN_EPD_CS, LOW);
+  SPI.transfer(cmd);
+  digitalWrite(PIN_EPD_CS, HIGH);
+}
+
+void EpaperDisplay::sendData(uint8_t data) {
+  digitalWrite(PIN_EPD_DC, HIGH);
+  digitalWrite(PIN_EPD_CS, LOW);
+  SPI.transfer(data);
+  digitalWrite(PIN_EPD_CS, HIGH);
+}
+
+void EpaperDisplay::writeBytes(const uint8_t* data, int len) {
+  digitalWrite(PIN_EPD_DC, HIGH);
+  digitalWrite(PIN_EPD_CS, LOW);
+  SPI.writeBytes(data, (uint32_t)len);
+  digitalWrite(PIN_EPD_CS, HIGH);
+}
+
+// 官方 read_busy(): LOW=idle, HIGH=busy
+void EpaperDisplay::readBusy() {
+  while (digitalRead(PIN_EPD_BUSY) == HIGH) {
+    delay(5);
+  }
+}
+
+// ====================== 控制器命令序列（照抄官方） ======================
+void EpaperDisplay::setWindows(uint16_t xs, uint16_t ys, uint16_t xe, uint16_t ye) {
+  sendCmd(0x44);              // SET_RAM_X_ADDRESS_START_END_POSITION
+  sendData((xs >> 3) & 0xFF);
+  sendData((xe >> 3) & 0xFF);
+
+  sendCmd(0x45);              // SET_RAM_Y_ADDRESS_START_END_POSITION
+  sendData(ys & 0xFF);
+  sendData((ys >> 8) & 0xFF);
+  sendData(ye & 0xFF);
+  sendData((ye >> 8) & 0xFF);
+}
+
+void EpaperDisplay::setCursor(uint16_t xs, uint16_t ys) {
+  sendCmd(0x4E);              // SET_RAM_X_ADDRESS_COUNTER
+  sendData(xs & 0xFF);
+
+  sendCmd(0x4F);              // SET_RAM_Y_ADDRESS_COUNTER
+  sendData(ys & 0xFF);
+  sendData((ys >> 8) & 0xFF);
+}
+
+void EpaperDisplay::setLut(const uint8_t* lut) {
+  sendCmd(0x32);
+  writeBytes(lut, 153);
+  readBusy();
+
+  sendCmd(0x3f);
+  sendData(lut[153]);
+
+  sendCmd(0x03);
+  sendData(lut[154]);
+
+  sendCmd(0x04);
+  sendData(lut[155]);
+  sendData(lut[156]);
+  sendData(lut[157]);
+
+  sendCmd(0x2c);
+  sendData(lut[158]);
+}
+
+void EpaperDisplay::turnOnDisplay() {
+  sendCmd(0x22);
+  sendData(0xC7);
+  sendCmd(0x20);
+  readBusy();
+}
+
+void EpaperDisplay::turnOnDisplayPart() {
+  sendCmd(0x22);
+  sendData(0xCF);
+  sendCmd(0x20);
+  readBusy();
+}
+
+void EpaperDisplay::epdInit() {
+  digitalWrite(PIN_EPD_RST, HIGH);
+  delay(50);
+  digitalWrite(PIN_EPD_RST, LOW);
+  delay(20);
+  digitalWrite(PIN_EPD_RST, HIGH);
+  delay(50);
+
+  readBusy();
+  sendCmd(0x12);              // SWRESET
+  readBusy();
+
+  sendCmd(0x01);              // Driver output control
+  sendData(0xC7);
+  sendData(0x00);
+  sendData(0x01);
+
+  sendCmd(0x11);              // data entry mode
+  sendData(0x01);
+
+  setWindows(0, SCR_W - 1, SCR_H - 1, 0);
+
+  sendCmd(0x3C);              // BorderWavefrom
+  sendData(0x01);
+
+  sendCmd(0x18);
+  sendData(0x80);
+
+  sendCmd(0x22);              // Load Temperature and waveform setting
+  sendData(0xB1);
+  sendCmd(0x20);
+
+  setCursor(0, SCR_H - 1);
+  readBusy();
+
+  setLut(WF_Full_1IN54);
+}
+
+void EpaperDisplay::initPartial() {
+  digitalWrite(PIN_EPD_RST, HIGH);
+  delay(50);
+  digitalWrite(PIN_EPD_RST, LOW);
+  delay(20);
+  digitalWrite(PIN_EPD_RST, HIGH);
+  delay(50);
+
+  readBusy();
+
+  setLut(WF_PARTIAL_1IN54_0);
+
+  sendCmd(0x37);
+  sendData(0x00);
+  sendData(0x00);
+  sendData(0x00);
+  sendData(0x00);
+  sendData(0x00);
+  sendData(0x40);
+  sendData(0x00);
+  sendData(0x00);
+  sendData(0x00);
+  sendData(0x00);
+
+  sendCmd(0x3C);              // BorderWavefrom
+  sendData(0x80);
+
+  sendCmd(0x22);
+  sendData(0xC0);
+  sendCmd(0x20);
+  readBusy();
+}
+
+// 全刷 + 同时写入 old/new RAM 作为局刷基准图（官方 EPD_DisplayPartBaseImage）
+void EpaperDisplay::displayBaseImage() {
+  sendCmd(0x24);
+  writeBytes(_buf, kBufBytes);
+  sendCmd(0x26);
+  writeBytes(_buf, kBufBytes);
+  turnOnDisplay();
+}
+
+// 局刷（官方 EPD_DisplayPart）：整帧 0x24 写入 + 0x22 0xCF，约 0.3s
+void EpaperDisplay::displayPart() {
+  sendCmd(0x24);
+  writeBytes(_buf, kBufBytes);
+  turnOnDisplayPart();
+}
+
+// ============================== 对外接口 ==============================
 void EpaperDisplay::begin() {
-  // 给屏 + 触摸供电
+  // 给屏 + 触摸供电（EPD3V3 EN 低有效：LOW 开屏，HIGH 关屏）
   pinMode(PIN_EPD_EN, OUTPUT);
-  digitalWrite(PIN_EPD_EN, HIGH);
+  digitalWrite(PIN_EPD_EN, LOW);
   delay(20);
 
+  pinMode(PIN_EPD_CS, OUTPUT);
+  pinMode(PIN_EPD_DC, OUTPUT);
+  pinMode(PIN_EPD_RST, OUTPUT);
+  pinMode(PIN_EPD_BUSY, INPUT);
+  digitalWrite(PIN_EPD_CS, HIGH);
+  digitalWrite(PIN_EPD_DC, HIGH);
+  digitalWrite(PIN_EPD_RST, HIGH);
+
   SPI.begin(PIN_EPD_SCK, -1, PIN_EPD_MOSI, -1);
-  _epd.init(115200, true, 2, false);
-  _epd.setRotation(0);
-  _epd.setFullWindow();
-  _epd.fillScreen(GxEPD_WHITE);
-  // 首次全刷交给第一次 flush(forceFull=true) 完成，这里不重复刷
-  _prev.fillScreen(1);   // 让第一帧 diff 变成整屏
-  _partialCount = 0;
+  SPI.beginTransaction(_spi);
+
+  epdInit();
+  memset(_buf, 0xFF, sizeof(_buf));   // 全白
+  _partialReady = false;
 }
 
 bool EpaperDisplay::flush(const Canvas& c, bool forceFull) {
-  Rect r = forceFull ? Rect{0, 0, SCR_W, SCR_H} : c.diff(_prev);
-  if (r.empty()) return false;
+  uint32_t t0 = millis();
 
-  bool full = forceFull ||
-              ((int32_t)r.w * r.h > REFRESH_FULL_AREA * SCR_W * SCR_H) ||
-              (_partialCount >= REFRESH_PARTIAL_MAX);
+  // Canvas: 1=黑 0=白；面板 RAM: 1=白 0=黑，逐字节取反
+  const uint8_t* src = c.raw();
+  for (int i = 0; i < kBufBytes; i++) _buf[i] = (uint8_t)~src[i];
 
-  Rect win = full ? Rect{0, 0, SCR_W, SCR_H} : r;
-  if (full) _epd.setFullWindow();
-  else      _epd.setPartialWindow(win.x, win.y, win.w, win.h);
-
-  // 只推窗口内的像素进 GxEPD2 的缓冲；drawPixel 在局刷模式下会按窗口裁剪
-  for (int16_t y = win.y; y < win.y + win.h; y++) {
-    for (int16_t x = win.x; x < win.x + win.w; x++) {
-      _epd.drawPixel(x, y, c.pixel(x, y) ? GxEPD_BLACK : GxEPD_WHITE);
-    }
+  if (forceFull || !_partialReady) {
+    displayBaseImage();               // 开机第一帧：全刷并写入 old RAM 基准
+    initPartial();                    // 切官方局刷 LUT/波形
+    _partialReady = true;
+    Serial.printf("[epd] full(base) in %lums\n", (unsigned long)(millis() - t0));
+  } else {
+    displayPart();                    // 每次刷新（含切页）都走局刷，无闪屏
+    Serial.printf("[epd] part %dx%d in %lums\n", SCR_W, SCR_H,
+                  (unsigned long)(millis() - t0));
   }
-  _epd.display(!full);   // true = 局刷(0.3~0.4s)，false = 全刷(~2s)
-
-  if (full) _partialCount = 0;
-  else      _partialCount++;
-  _prev = c;             // 记下这一帧
   return true;
 }
 
 void EpaperDisplay::hibernate() {
-  _epd.hibernate();
-  digitalWrite(PIN_EPD_EN, LOW);   // 断电省电，屏上内容会保留
+  sendCmd(0x10);              // Deep sleep
+  sendData(0x01);
+  digitalWrite(PIN_EPD_EN, HIGH);   // 断电省电（高电平关屏），屏上内容会保留
 }
