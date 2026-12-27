@@ -32,6 +32,9 @@ const char* appDisplayName(const char* key) {
     {"about",     "关于"},
     {"power",     "关机"},
     {"touchcal",  "触摸校准"},
+    {"github",    "GitHub"},
+    {"mail",      "邮件"},
+    {"ble",       "蓝牙"},
   };
   for (const auto& p : kMap) if (strcmp(p.k, key) == 0) return p.v;
   return key;
@@ -68,8 +71,7 @@ static void drawBatteryStatus(Canvas& c) {
   char ps[8];
   snprintf(ps, sizeof(ps), "%u%%", (unsigned)pct);
 
-  // 右侧布局：WiFi 4 格 (128..141) + 电池图标 (145..160) + 百分比右对齐 198
-  int16_t by = 11;
+  // 右侧布局：WiFi 4 格 (118..131) + 外部充电闪电 (134..141) + 电池图标 (145..159) + 百分比右对齐 198
   const int16_t bx = 145, bw = 14, bh = 8;
   int16_t ty = 3;
   c.drawRect(bx, ty, bw, bh, 1);
@@ -78,13 +80,15 @@ static void drawBatteryStatus(Canvas& c) {
   int fill = inner * (int)pct / 100;
   if (fill > 0) c.fillRect(bx + 2, ty + 2, fill, bh - 4, 1);
   if (chg) {
-    uint8_t col = (fill >= inner / 2) ? 0 : 1;
-    int16_t cx = bx + 6, cy = ty + 1;
-    c.drawLine(cx + 2, cy, cx - 2, cy + 3, col);
-    c.drawLine(cx - 2, cy + 3, cx + 1, cy + 3, col);
-    c.drawLine(cx + 1, cy + 3, cx - 2, cy + 6, col);
+    // 闪电放在电池图标外部左侧，不遮挡电量格
+    int16_t lx = 134, ly = 2;
+    c.drawLine(lx + 5, ly,     lx + 1, ly + 5, 1);
+    c.drawLine(lx + 1, ly + 5, lx + 4, ly + 5, 1);
+    c.drawLine(lx + 4, ly + 5, lx + 2, ly + 10, 1);
+    c.drawLine(lx + 2, ly + 10, lx + 7, ly + 4, 1);
+    c.drawLine(lx + 7, ly + 4, lx + 4, ly + 4, 1);
   }
-  txtRight(c, SCR_W - 2, by, ps, TF_SMALL);
+  txtRight(c, SCR_W - 2, 11, ps, TF_SMALL);
 }
 
 void uiStatusBar(Canvas& c) {
@@ -102,7 +106,7 @@ void uiStatusBar(Canvas& c) {
   String nm = txtEllipsize(c, String(appDisplayName(key)), 50, TF_SMALL);
   txtCenter(c, 100, 11, nm.c_str(), TF_SMALL);
 
-  drawWifiBars(c, 128, 11);
+  drawWifiBars(c, 118, 11);
   drawBatteryStatus(c);
 }
 

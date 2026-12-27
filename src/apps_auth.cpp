@@ -3,6 +3,7 @@
 #include "config.h"
 #include "totp.h"
 #include "store.h"
+#include "component.h"
 #include <time.h>
 #include <stdio.h>
 
@@ -17,7 +18,11 @@ struct AuthState {
   int idx = 0;
   uint64_t lastCounter = ~0ULL;
   int lastSeg = -1;
+  Button* keys[12] = {nullptr};
+  ComponentPanel panel;
 };
+
+static void authSubmit(AuthState* s);
 
 static void authResetView(AuthState* s) {
   s->lastCounter = ~0ULL;
@@ -33,6 +38,10 @@ static void authEnterView(AuthState* s) {
   authResetView(s);
 }
 
+// 大尺寸 PIN 键盘（62x24，ComponentPanel 统一焦点/触摸）
+static const int PK_X0 = 3, PK_Y0 = 88, PK_W = 62, PK_H = 24, PK_G = 4;
+COMPONENT_ASSERT_TOUCHABLE(PK_W, PK_H);
+
 static void* authCreate() {
   AuthState* s = new AuthState();
   s->pin = authPinGet();
@@ -43,10 +52,34 @@ static void* authCreate() {
     s->phase = PH_SET;
     s->msg = "请设置 4 位 PIN";
   }
+  static const char* labels[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","DEL"};
+  for (int i = 0; i < 12; i++) {
+    int r = i / 3, col = i % 3;
+    CBox b(PK_X0 + col * (PK_W + PK_G), PK_Y0 + r * (PK_H + PK_G), PK_W, PK_H);
+    bool digit = !(i == 9 || i == 11);
+    s->keys[i] = new Button(b, labels[i], [s, i]() {
+      if (s->phase == PH_VIEW) return;
+      if (i == 9) {                       // CLR
+        s->input = "";
+      } else if (i == 11) {               // DEL
+        if (s->input.length() > 0) s->input.remove(s->input.length() - 1);
+      } else if (s->input.length() < PIN_LEN) {
+        static const char* d[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","DEL"};
+        s->input += d[i];
+        if (s->input.length() == PIN_LEN) authSubmit(s);
+      }
+    }, (uint8_t)i, false, digit ? TF_BODY : TF_SMALL, Button::ALIGN_CENTER);
+    if (s->keys[i]) s->panel.add(s->keys[i]);
+  }
+  s->panel.focus(0);
   return s;
 }
 
-static void authDestroy(void* p) { delete (AuthState*)p; }
+static void authDestroy(void* p) {
+  AuthState* s = (AuthState*)p;
+  for (int i = 0; i < 12; i++) delete s->keys[i];
+  delete s;
+}
 
 static void authSubmit(AuthState* s) {
   if (s->input.length() != PIN_LEN) return;
@@ -76,48 +109,27 @@ static void authSubmit(AuthState* s) {
   }
 }
 
-static const int PK_X0 = 27, PK_Y0 = 100, PK_W = 46, PK_H = 20, PK_GX = 4, PK_GY = 2;
-
-static int authPinKeyAt(int16_t x, int16_t y) {
-  // 3x4 键盘：1..9 / CLR 0 DEL
-  for (int r = 0; r < 4; r++) {
-    for (int c = 0; c < 3; c++) {
-      int kx = PK_X0 + c * (PK_W + PK_GX), ky = PK_Y0 + r * (PK_H + PK_GY);
-      if (x >= kx && x < kx + PK_W && y >= ky && y < ky + PK_H) return r * 3 + c;
-    }
-  }
-  return -1;
-}
-
 static void authDrawPin(AuthState* s, Canvas& c) {
   c.fillScreen(0);
   const char* sub = (s->phase == PH_SET) ? "设置解锁密码" :
                     (s->phase == PH_CONFIRM) ? "确认解锁密码" : "身份验证器";
-  txtCenter(c, SCR_W / 2, 36, sub, TF_BODY);
+  txtCenter(c, SCR_W / 2, 31, sub, TF_BODY);
 
   // 4 个密码格
-  const int bw = 24, bh = 26, gap = 10;
+  const int bw = 28, bh = 24, gap = 8;
   int x0 = (SCR_W - (PIN_LEN * bw + (PIN_LEN - 1) * gap)) / 2;
   for (int i = 0; i < PIN_LEN; i++) {
     int x = x0 + i * (bw + gap);
-    c.drawRoundRect(x, 46, bw, bh, 4, 1);
+    c.drawRoundRect(x, 38, bw, bh, 5, 1);
     if (i < (int)s->input.length()) {
-      c.fillCircle(x + bw / 2, 46 + bh / 2, 4, 1);
+      c.fillCircle(x + bw / 2, 38 + bh / 2, 4, 1);
     }
   }
   String m = txtEllipsize(c, s->msg, 190, TF_SMALL);
-  txtCenter(c, SCR_W / 2, 92, m.c_str(), TF_SMALL);
+  txtCenter(c, SCR_W / 2, 80, m.c_str(), TF_SMALL);
 
-  // 键盘
-  const char* labels[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","DEL"};
-  for (int i = 0; i < 12; i++) {
-    int r = i / 3, col = i % 3;
-    int x = PK_X0 + col * (PK_W + PK_GX), y = PK_Y0 + r * (PK_H + PK_GY);
-    bool digit = !(i == 9 || i == 11);
-    c.drawRoundRect(x, y, PK_W, PK_H, 5, 1);
-    if (digit) txtCenter(c, x + PK_W / 2, y + 15, labels[i], TF_BODY);
-    else       txtCenter(c, x + PK_W / 2, y + 14, labels[i], TF_SMALL);
-  }
+  s->panel.draw(c);
+  txtCenter(c, SCR_W / 2, 197, "点按数字  PWR双击确定", TF_SMALL);
 }
 
 static int totpSegFor(const TotpItem* it, time_t now) {
@@ -189,39 +201,15 @@ static void authDraw(void* p, Canvas& c) {
 static bool authEvent(void* p, const Event& e) {
   AuthState* s = (AuthState*)p;
   if (s->phase != PH_VIEW) {
-    if (e.type == Event::KEY2) {          // PWR 短按 = 删除一位
-      if (s->input.length() > 0) {
-        s->input.remove(s->input.length() - 1);
-        return true;
-      }
-      return false;
-    }
-    if (e.type == Event::TAP) {
-      int k = authPinKeyAt(e.x, e.y);
-      if (k < 0) return false;
-      if (k == 9) {                       // CLR
-        s->input = "";
-        return true;
-      }
-      if (k == 11) {                      // DEL
-        if (s->input.length() > 0) s->input.remove(s->input.length() - 1);
-        return true;
-      }
-      const char* labels[12] = {"1","2","3","4","5","6","7","8","9","CLR","0","DEL"};
-      if (s->input.length() < PIN_LEN) {
-        s->input += labels[k];
-        if (s->input.length() == PIN_LEN) authSubmit(s);
-        return true;
-      }
-    }
-    return false;
+    // 触摸点按直接输入；BOOT=上一键，PWR=下一键，PWR 双击=确定
+    return s->panel.handle(e);
   }
 
   // VIEW
   if (e.type == Event::KEY || e.type == Event::KEY2) {
     int n = totpCount();
     if (n > 0) {
-      int delta = (e.type == Event::KEY) ? 1 : n - 1;
+      int delta = (e.type == Event::KEY) ? n - 1 : 1;   // BOOT 上一个 / PWR 下一个
       s->idx = (s->idx + delta) % n;
       authResetView(s);
       return true;

@@ -231,7 +231,7 @@ static bool filesEvent(void* p, const Event& e) {
     return true;
   }
   if (e.type == Event::KEY || e.type == Event::KEY2) {
-    int dir = (e.type == Event::KEY) ? 1 : -1;   // BOOT 下翻，PWR 上翻
+    int dir = (e.type == Event::KEY) ? -1 : 1;   // BOOT 向上翻，PWR 向下翻
     if (s->mode == FM_TEXT) {
       s->view.scrollBy(dir * 5);
     } else {
@@ -320,8 +320,8 @@ static bool readerEvent(void* p, const Event& e) {
     s->view.scrollBy(e.y > 100 ? 5 : -5);
     return true;
   }
-  if (e.type == Event::KEY)  { s->view.scrollBy(5);  return true; }
-  if (e.type == Event::KEY2) { s->view.scrollBy(-5); return true; }
+  if (e.type == Event::KEY)  { s->view.scrollBy(-5); return true; }   // BOOT 向上
+  if (e.type == Event::KEY2) { s->view.scrollBy(5);  return true; }   // PWR 向下
   return false;
 }
 
@@ -374,20 +374,8 @@ static void notesDraw(void* p, Canvas& c) {
 
 static bool notesEvent(void* p, const Event& e) {
   NotesState* s = (NotesState*)p;
-  if (e.type == Event::BACK) {
-    if (s->kb.isOpen()) {
-      s->kb.close();
-      return true;
-    }
-    return false;
-  }
   if (s->kb.isOpen()) {
-    int r = 0;
-    if (e.type == Event::TAP)        r = s->kb.handleTap(e.x, e.y);
-    else if (e.type == Event::SWIPE) r = s->kb.handleSwipe(e.dx, e.dy);
-    else if (e.type == Event::KEY)   r = s->kb.handleConfirm();     // BOOT 单击
-    else if (e.type == Event::KEY2)  r = s->kb.handleBackspace();   // PWR 短按
-    else return false;
+    int r = s->kb.handleEvent(e);
     if (r == 2) {
       s->text = String(s->kb.text());
       s->kb.close();
@@ -397,14 +385,16 @@ static bool notesEvent(void* p, const Event& e) {
       if (!ok) s_notesFallback = s->text;
       return true;
     }
-    return r == 1;
+    if (r < 0) { s->kb.close(); return true; }
+    return r != 0;
   }
+  if (e.type == Event::BACK) return false;
   if (e.type == Event::SWIPE) {
     s->view.scrollBy(e.dy < 0 ? 3 : -3);
     return true;
   }
-  if (e.type == Event::KEY)  { s->view.scrollBy(4);  return true; }
-  if (e.type == Event::KEY2) { s->view.scrollBy(-4); return true; }
+  if (e.type == Event::KEY)  { s->view.scrollBy(-4); return true; }   // BOOT 向上
+  if (e.type == Event::KEY2) { s->view.scrollBy(4);  return true; }   // PWR 向下
   if (e.type == Event::TAP) {
     String one = s->text;
     one.replace("\n", " ");

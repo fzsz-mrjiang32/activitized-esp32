@@ -25,11 +25,14 @@ static const LauncherItem kItems[] = {
   {&settingsApp,  IC_SETTINGS,  "设置"},
   {&aboutApp,     IC_ABOUT,     "关于"},
   {&powerApp,     IC_POWER,     "电源"},
+  {&githubApp,    IC_GITHUB,    "GitHub"},
+  {&mailApp,      IC_MAIL,      "邮件"},
+  {&bleApp,       IC_BLUETOOTH, "蓝牙"},
 };
 static const int kItemCount = (int)(sizeof(kItems) / sizeof(kItems[0]));
 static const int COLS = 3, ROWS = 3;
 static const int PER_PAGE = COLS * ROWS;                          // 9
-static const int PAGE_COUNT = (kItemCount + PER_PAGE - 1) / PER_PAGE;  // 2
+static const int PAGE_COUNT = (kItemCount + PER_PAGE - 1) / PER_PAGE;  // 18 项 = 2 页
 
 // 网格几何
 static const int GRID_X = 4, GRID_Y = 17;
@@ -76,7 +79,8 @@ static bool launcherEvent(void*, const Event& e) {
     return true;
   }
   if (e.type == Event::KEY || e.type == Event::KEY2) {
-    launcherSetPage(s_page + (e.type == Event::KEY ? 1 : -1));
+    // 常规翻页：BOOT 向上（上一页），PWR 向下（下一页）
+    launcherSetPage(s_page + (e.type == Event::KEY ? -1 : 1));
     return true;
   }
   if (e.type != Event::TAP) return false;

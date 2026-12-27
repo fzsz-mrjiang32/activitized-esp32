@@ -3,11 +3,11 @@
 #include "bmfont.h"
 
 // 字体方案：
-//   小字  = Noto Sans 13px 点阵 + 12x12 汉字
-//   正文  = Noto Sans 17px 点阵 + 16x16 汉字
-//   强调  = Noto Sans Bold 17px 点阵 + 16x16 汉字
-//   大号  = Noto Sans Bold 25px 点阵 + 16x16 汉字
-//   超大  = JetBrains Mono Bold 40px（数字/时间，等宽不跳动）
+//   小字  = Noto Sans Light 13px 点阵 + 12x12 汉字
+//   正文  = Noto Sans Light 17px 点阵 + 16x16 汉字
+//   强调  = Noto Sans DemiLight 17px 点阵 + 16x16 汉字
+//   大号  = Noto Sans DemiLight 25px 点阵 + 16x16 汉字
+//   超大  = JetBrains Mono Light 40px（数字/时间，等宽不跳动）
 // 所有点阵字都直接写像素，不依赖 Adafruit GFX 字体，测量时不会误画内容。
 
 struct Face {

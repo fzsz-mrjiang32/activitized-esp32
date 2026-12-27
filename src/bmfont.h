@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include "canvas.h"
 
-// 1-bit 点阵字体（由 /tmp/gen_bmfont.py 生成 bmfont_data.cpp）
+// 1-bit 点阵字体（由 tools/gen_bmfont.py 生成 bmfont_data.cpp）
 // bits: 每个字形占 px * stride 字节，逐行存储，MSB 为最左像素，1=墨
 struct BmFont {
   uint8_t px;        // 字形格高度（行数）
@@ -14,8 +14,8 @@ struct BmFont {
   const uint8_t* bits;   // [count * px * stride]
 };
 
-extern const BmFont kFont12;    // Noto Sans CJK SC Medium 13px
-extern const BmFont kFont16;    // Noto Sans CJK SC Medium 17px
-extern const BmFont kFont16b;   // Noto Sans CJK SC Bold 17px
-extern const BmFont kFont24b;   // Noto Sans CJK SC Bold 25px
-extern const BmFont kFont40;    // JetBrains Mono Bold 40px（大号数字/时钟）
+extern const BmFont kFont12;    // Noto Sans CJK SC Light 13px
+extern const BmFont kFont16;    // Noto Sans CJK SC Light 17px
+extern const BmFont kFont16b;   // Noto Sans CJK SC DemiLight 17px
+extern const BmFont kFont24b;   // Noto Sans CJK SC DemiLight 25px
+extern const BmFont kFont40;    // JetBrains Mono Light 40px（大号数字/时钟）

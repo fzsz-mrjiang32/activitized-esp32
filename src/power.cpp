@@ -25,6 +25,9 @@ uint32_t s_lastPctMs = 0;
 uint32_t s_chgCandMs = 0;   // 正在上升的起点
 uint32_t s_disCandMs = 0;   // 正在下降的起点
 uint16_t s_lastLoggedPct = 255;
+// 防抖：目标百分比连续两次一致才允许移动，避免在曲线拐点来回抖
+uint8_t  s_lastTarget = 255;
+uint8_t  s_targetSame = 0;
 
 uint16_t readMedianMv() {
   uint16_t v[9];
@@ -32,7 +35,6 @@ uint16_t readMedianMv() {
     uint32_t mv = analogReadMilliVolts(PIN_BATT_ADC);
     v[i] = (uint16_t)(mv * 2);   // 1:2 分压
   }
-  // 插入排序
   for (int i = 1; i < 9; i++) {
     uint16_t k = v[i];
     int j = i - 1;
@@ -47,13 +49,20 @@ uint8_t pctFromMv(float mv) {
   if (mv <= kCurve[kCurveN - 1].mv) return 0;
   for (int i = 1; i < kCurveN; i++) {
     if (mv >= (float)kCurve[i].mv) {
-      float a = (float)kCurve[i - 1].pct;
-      float b = (float)kCurve[i].pct;
+      float a = (float)kCurve[i].pct;
+      float b = (float)kCurve[i - 1].pct;
       float t = (mv - (float)kCurve[i].mv) / (float)(kCurve[i - 1].mv - kCurve[i].mv);
-      return (uint8_t)(b + (a - b) * t + 0.5f);
+      return (uint8_t)(a + (b - a) * t + 0.5f);
     }
   }
   return 0;
+}
+
+void logStatus() {
+  if (s_pct != s_lastLoggedPct) {
+    s_lastLoggedPct = s_pct;
+    Serial.printf("[pwr] %u%%  %u mV  chg=%d\n", (unsigned)s_pct, (unsigned)s_mv, (int)s_charging);
+  }
 }
 
 void sample(bool first) {
@@ -74,16 +83,16 @@ void sample(bool first) {
 
   if (!first) {
     float rise = s_fast - s_slow;
-    if (rise > 12.0f) {
-      // 电压持续上升 -> 充电中
+    if (rise > 10.0f) {
+      // 电压持续上升 -> 充电中（插电瞬间/开机充电会很快满足）
       if (s_chgCandMs == 0) s_chgCandMs = now;
       s_disCandMs = 0;
-      if (!s_charging && now - s_chgCandMs >= 4000) {
+      if (!s_charging && now - s_chgCandMs >= 3500) {
         s_charging = true;
         s_chgCandMs = 0;
         Serial.println("[pwr] charging detected");
       }
-    } else if (rise < -10.0f) {
+    } else if (rise < -8.0f) {
       // 电压持续下降 -> 放电（拔掉充电器后一般会快速回落）
       if (s_disCandMs == 0) s_disCandMs = now;
       s_chgCandMs = 0;
@@ -102,23 +111,29 @@ void sample(bool first) {
   float est = s_fast - (s_charging ? 35.0f : 0.0f);
   uint8_t target = pctFromMv(est);
 
+  // 目标值防抖：连续两次一致才采用
+  if (target != s_lastTarget) {
+    s_lastTarget = target;
+    s_targetSame = 0;
+  } else if (s_targetSame < 3) {
+    s_targetSame++;
+  }
+  if (s_targetSame < 2) target = s_pct;
+
   if (first) {
     s_pct = target;
     s_lastPctMs = now;
   } else if (target != s_pct) {
     uint32_t interval = (target > s_pct) ? (s_charging ? 2500 : 8000) : 10000;
     if (now - s_lastPctMs >= interval) {
+      // 限制单次只变化 1%，避免 90% 附近来回跳变
       s_pct = (target > s_pct) ? (uint8_t)(s_pct + 1) : (uint8_t)(s_pct - 1);
       s_lastPctMs = now;
     }
   } else {
     s_lastPctMs = now;
   }
-
-  if (s_pct != s_lastLoggedPct) {
-    s_lastLoggedPct = s_pct;
-    Serial.printf("[pwr] %u%%  %u mV  chg=%d\n", (unsigned)s_pct, (unsigned)s_mv, (int)s_charging);
-  }
+  logStatus();
 }
 
 }  // namespace
@@ -127,10 +142,29 @@ void powerInit() {
   analogReadResolution(12);
   analogSetPinAttenuation(PIN_BATT_ADC, ADC_11db);
   analogReadMilliVolts(PIN_BATT_ADC);   // 丢弃首读
-  delay(5);
-  s_inited = true;
+  delay(30);
+
+  // 开机充电状态判定：硬件没有 PMIC/CHG 状态脚，用上电后 400ms 的电压斜率 +
+  // 高电压端判断，避免“插着电开机却显示使用电池”。
+  uint16_t m0 = readMedianMv();
+  delay(120);
+  uint16_t m1 = readMedianMv();
+  delay(120);
+  uint16_t m2 = readMedianMv();
+  int slope = (int)m2 - (int)m0;
+  bool bootChg = (slope >= 8) || (m2 >= 4180) || ((int)m2 - (int)m1 >= 5 && m2 >= 4050);
+  s_charging = bootChg;
+  s_fast = s_slow = (float)m2;
+  s_mv = m2;
+  s_pct = pctFromMv((float)m2 - (bootChg ? 35.0f : 0.0f));
+  s_lastTarget = s_pct;
+  s_targetSame = 2;
+  s_lastPctMs = millis();
   s_lastSampleMs = millis();
-  sample(true);
+  s_inited = true;
+  Serial.printf("[pwr] boot mv %u -> %u (slope %+d) chg=%d pct=%u\n",
+                (unsigned)m0, (unsigned)m2, slope, (int)s_charging, (unsigned)s_pct);
+  s_lastLoggedPct = s_pct;
 }
 
 void powerLoop() {

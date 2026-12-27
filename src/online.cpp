@@ -1,7 +1,7 @@
 #include "online.h"
 #include "cnfont.h"
 #include <WiFi.h>
-#include <HTTPClient.h>
+#include "httpcache.h"
 #include <ctype.h>
 #include <stdio.h>
 
@@ -211,19 +211,16 @@ static bool parseSongObject(const String& s, int& p, OnlineSong& out) {
 int onlineSearch(const String& keyword, OnlineSong* out, int max) {
   if (keyword.length() == 0 || max <= 0) return 0;
   if (WiFi.status() != WL_CONNECTED) return 0;
-  String url = String("http://music.163.com/api/search/get/web?csrf_token=&s=") +
+  String url = String("https://music.163.com/api/search/get/web?csrf_token=&s=") +
                urlEncode(keyword) + "&type=1&offset=0&total=true&limit=" + String(max);
-  WiFiClient client;
-  HTTPClient http;
-  http.setTimeout(8000);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  if (!http.begin(client, url)) return 0;
-  http.addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-  http.addHeader("Referer", "http://music.163.com/");
-  int code = http.GET();
-  if (code != HTTP_CODE_OK) { http.end(); return 0; }
-  String payload = http.getString();
-  http.end();
+  String payload;
+  int code = 0;
+  String headers = "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\n"
+                   "Referer: https://music.163.com/\n";
+  if (!httpGetCached(url, headers, 10UL * 60UL * 1000UL, payload, false, &code)) {
+    Serial.printf("[online] search failed http=%d\n", code);
+    return 0;
+  }
 
   int idx = payload.indexOf("\"songs\":");
   if (idx < 0) return 0;
@@ -250,6 +247,6 @@ int onlineSearch(const String& keyword, OnlineSong* out, int max) {
 
 String onlineStreamUrl(int64_t id) {
   char buf[64];
-  snprintf(buf, sizeof(buf), "http://music.163.com/song/media/outer/url?id=%lld.mp3", (long long)id);
+  snprintf(buf, sizeof(buf), "https://music.163.com/song/media/outer/url?id=%lld.mp3", (long long)id);
   return String(buf);
 }

@@ -262,17 +262,23 @@ static void* aboutCreate() {
   txt += "notes.txt: 笔记\n";
   txt += "readme.txt: 阅读器文本\n";
   txt += "*.mp3: 本地音乐\n";
+  txt += "screensaver.bin: 屏保位图（200x200 1-bit，5000 字节）\n";
   txt += "注意: SD 卡需为 FAT32（不支持 exFAT/NTFS）\n\n";
 
   txt += "操作说明\n";
   txt += "触摸: 点击/滑动\n";
-  txt += "BOOT 单击: 确认/下一页\n";
-  txt += "BOOT 双击: 返回\n";
-  txt += "PWR 短按: 功能键/上一页\n";
-  txt += "PWR 长按: 关机\n";
-  txt += "在线听歌: 音乐 -> 在线 -> 搜索歌手/歌名\n";
-  txt += "天气: 点城市名可改城市（支持拼音）\n";
-  txt += "中文输入: 键盘左下切换 中/EN\n";
+  txt += "BOOT 单击: 上一控件/向上翻页（输入模式: 字符种类）\n";
+  txt += "BOOT 双击: 返回（输入模式: 关闭键盘）\n";
+  txt += "BOOT 长按: 输入模式下提交\n";
+  txt += "PWR 单击: 下一控件/向下翻页（输入模式: 编辑菜单）\n";
+  txt += "PWR 双击: 确定（输入模式: 切换候选词）\n";
+  txt += "PWR 长按 1.5s: 关机\n";
+  txt += "网络: 全部 HTTPS，并带全局请求缓存\n";
+  txt += "GitHub: 公共动态，可改用户名\n";
+  txt += "邮件: 设置里填写 IMAP 服务器/授权码\n";
+  txt += "蓝牙: BLE 双路 GATT 连接（S3 无 A2DP）\n";
+  txt += "屏保: 无操作 60s 自动进入，触摸/按键唤醒\n";
+  txt += "输入法: 3x3 九宫格点按即上屏，支持中文拼音\n";
   s->text = txt;
   return s;
 }
@@ -298,8 +304,8 @@ static bool aboutEvent(void* p, const Event& e) {
     if (e.y > 128) s->view.scrollBy(5); else s->view.scrollBy(-5);
     return true;
   }
-  if (e.type == Event::KEY)  { s->view.scrollBy(5);  return true; }
-  if (e.type == Event::KEY2) { s->view.scrollBy(-5); return true; }
+  if (e.type == Event::KEY)  { s->view.scrollBy(-5); return true; }   // BOOT 向上
+  if (e.type == Event::KEY2) { s->view.scrollBy(5);  return true; }   // PWR 向下
   return false;
 }
 

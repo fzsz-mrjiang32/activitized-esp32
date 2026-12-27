@@ -14,15 +14,22 @@
 #include "store.h"
 #include "audio.h"
 #include "bus.h"
+#include "screensaver.h"
+#include "ble_audio.h"
 #include <esp_sleep.h>
 #include <driver/rtc_io.h>
 
 AppManager mgr;
 volatile bool g_powerOffReq = false;
+volatile bool g_deepSleepReq = false;
 
 static EpaperDisplay display;
 static Touch touch;
 static Canvas canvas;
+
+// 屏保状态（主循环维护）
+static bool s_scrActive = false;
+static uint32_t s_lastActivity = 0;
 
 // 开机取时间：RTC 有效就用 RTC（本地时间），否则用编译时间兜底并写回 RTC
 static void initTime() {
@@ -60,6 +67,23 @@ static void doPowerOff() {
   esp_deep_sleep_start();
 }
 
+// 深度睡眠（不休掉电池锁存）：PWR 短按（低电平）经 EXT1 唤醒，唤醒后重新走 setup
+void systemDeepSleep() {
+  Serial.println("[sys] enter deep sleep (PWR wake)...");
+  musicStop();
+  display.hibernate();
+  digitalWrite(PIN_PA_CTRL, LOW);
+  digitalWrite(PIN_AUDIO_PWR, HIGH);
+  digitalWrite(PIN_LED, HIGH);
+  pinMode(PIN_VBAT_CTRL, OUTPUT);
+  digitalWrite(PIN_VBAT_CTRL, HIGH);   // 保持电池供电锁存
+  rtc_gpio_hold_en((gpio_num_t)PIN_VBAT_CTRL);
+  rtc_gpio_pullup_en((gpio_num_t)PIN_PWR_KEY);
+  esp_sleep_enable_ext1_wakeup_io(1ULL << PIN_PWR_KEY, ESP_EXT1_WAKEUP_ANY_LOW);
+  delay(80);
+  esp_deep_sleep_start();
+}
+
 void setup() {
   // ---- 电源自锁（第一件事）----
   // 上电/深睡唤醒后先解除 RTC hold，再 pinMode→HIGH 锁住电池供电。
@@ -73,17 +97,19 @@ void setup() {
   pinMode(PIN_PA_CTRL, OUTPUT);
   digitalWrite(PIN_PA_CTRL, LOW);
 
-  // 板载 LED（GPIO3 低电平点亮）：开机常亮，进 loop 后 1Hz 闪
+  // 板载 LED（GPIO3 低电平点亮）：开机常亮，进 loop 后 1Hz 慢闪
   pinMode(PIN_LED, OUTPUT);
   digitalWrite(PIN_LED, LOW);
 
   pinMode(PIN_KEY_BOOT, INPUT_PULLUP);
   pinMode(PIN_PWR_KEY, INPUT_PULLUP);
-  powerInit();
 
   Serial.begin(115200);
-  delay(300);
+  delay(80);
   Serial.println("\n=== ESP32-S3 ePaper boot ===");
+
+  // 开机即完成电池/充电采样（内部含上电斜率判断）
+  powerInit();
   Serial.printf("vbat latch(GPIO%d)=%d, touch cal: %s, PSRAM: %s, free heap: %u\n",
                 PIN_VBAT_CTRL, digitalRead(PIN_VBAT_CTRL),
                 touchCalValid() ? "YES" : "no",
@@ -105,12 +131,15 @@ void setup() {
 
   netBegin();
   musicInit();
+  screensaverReload();
 
   mgr.push(&launcherApp);
   mgr.draw(canvas);
   uiStatusBar(canvas);
   Serial.println("first flush...");
   display.flush(canvas, true);   // 第一帧强制全刷
+
+  s_lastActivity = millis();
   Serial.println("setup done");
 }
 
@@ -123,6 +152,9 @@ void loop() {
   // 电池采样 / 充电检测 / 电量平滑（内部每 500ms 采一次）
   powerLoop();
 
+  // BLE 双连接管理：扫描结束自动连接、播音写队列、回环转发（未初始化时立即返回）
+  bleAudioPoll();
+
   // 网络状态机（自动重连 / 连上后自动 NTP 对时并写 RTC）
   static uint32_t lastNetMs = 0;
   if (millis() - lastNetMs >= 100) {
@@ -130,34 +162,52 @@ void loop() {
     netLoop();
   }
 
-  // 触摸：点击 / 滑动
+  uint32_t nowMs = millis();
+
+  auto wakeScreen = [&]() {
+    if (!s_scrActive) return;
+    s_scrActive = false;
+    s_lastActivity = nowMs;
+    changed = true;
+    Serial.println("[ss] wake");
+  };
+  auto emit = [&](const Event& e) {
+    if (e.type != Event::TICK) s_lastActivity = nowMs;
+    changed |= mgr.dispatch(e);
+  };
+
+  // ---------------- 触摸：点击 / 滑动 ----------------
   TouchEvent te;
   if (touch.poll(te)) {
-    Event e{};
-    if (te.type == TouchEvent::TAP) {
-      e.type = Event::TAP;
-      e.x = te.x; e.y = te.y;
+    if (s_scrActive) {
+      wakeScreen();                 // 屏保时任意触摸只唤醒，不触发底层 App
     } else {
-      e.type = Event::SWIPE;
-      e.x = te.x; e.y = te.y;
-      e.dx = te.dx; e.dy = te.dy;
+      Event e{};
+      if (te.type == TouchEvent::TAP) {
+        e.type = Event::TAP;
+        e.x = te.x; e.y = te.y;
+      } else {
+        e.type = Event::SWIPE;
+        e.x = te.x; e.y = te.y;
+        e.dx = te.dx; e.dy = te.dy;
+      }
+      e.rawX = te.rawX; e.rawY = te.rawY;
+      Serial.printf("[touch] %s raw(%d,%d) -> (%d,%d) d(%d,%d)\n",
+                    te.type == TouchEvent::TAP ? "TAP" : "SWIPE",
+                    te.rawX, te.rawY, e.x, e.y, e.dx, e.dy);
+      emit(e);
     }
-    e.rawX = te.rawX; e.rawY = te.rawY;
-    Serial.printf("[touch] %s raw(%d,%d) -> (%d,%d) d(%d,%d)\n",
-                  te.type == TouchEvent::TAP ? "TAP" : "SWIPE",
-                  te.rawX, te.rawY, e.x, e.y, e.dx, e.dy);
-    changed |= mgr.dispatch(e);
   }
 
-  // ---- 两个物理按键 ----
-  // BOOT：单击 = KEY（留给当前活动），双击 = BACK（返回）
-  // PWR ：短按 = KEY2（留给当前活动），长按 1.5s = 关机
-  // 均带 20ms 稳定滤波，避免机械抖动。
+  // ---------------- 两个物理按键 ----------------
+  // BOOT：单击=KEY，双击=BACK，长按=KEY_LONG
+  // PWR ：单击=KEY2，双击=CONFIRM，长按 1.5s=关机
+  // 均带 20ms 稳定滤波；双击窗口内延迟单发，长按优先。
   struct BtnState {
     bool raw = false, stable = false, prev = false;
     uint32_t rawMs = 0, downMs = 0, upMs = 0;
-    bool waitSecond = false, suppress = false;
-    bool longFired = false, ignoreUntilRelease = false;
+    bool waitSecond = false, secondDown = false;
+    bool longFired = false, suppress = false, ignoreUntilRelease = false;
   };
   static BtnState boot, pwr;
   static bool btnInit = false;
@@ -165,76 +215,143 @@ void loop() {
     btnInit = true;
     bool b = (digitalRead(PIN_KEY_BOOT) == LOW);
     boot.raw = boot.stable = boot.prev = b;
+    boot.ignoreUntilRelease = b;
     bool q = (digitalRead(PIN_PWR_KEY) == LOW);
     pwr.raw = pwr.stable = pwr.prev = q;
-    pwr.ignoreUntilRelease = q;     // 开机时仍按着 PWR：释放前不触发短按/长按
+    pwr.ignoreUntilRelease = q;
   }
-  auto btnStable = [](int pin, BtnState& b, uint32_t now) {
+  auto btnStable = [&](int pin, BtnState& b) {
     bool r = (digitalRead(pin) == LOW);
-    if (r != b.raw) { b.raw = r; b.rawMs = now; }
-    if (now - b.rawMs >= 20) b.stable = b.raw;
+    if (r != b.raw) { b.raw = r; b.rawMs = nowMs; }
+    if (nowMs - b.rawMs >= 20) b.stable = b.raw;
   };
-  uint32_t nowMs = millis();
 
-  btnStable(PIN_KEY_BOOT, boot, nowMs);
-  if (boot.stable && !boot.prev) {                       // 按下沿
-    if (boot.waitSecond && nowMs - boot.upMs <= 420) {   // 双击
+  // ---- BOOT ----
+  btnStable(PIN_KEY_BOOT, boot);
+  bool bootPress = boot.stable && !boot.prev;
+  bool bootRelease = !boot.stable && boot.prev;
+  if (bootPress) {
+    boot.downMs = nowMs;
+    boot.longFired = false;
+    boot.secondDown = false;
+    boot.suppress = false;
+    if (boot.ignoreUntilRelease) {
+      // 开机时一直按着：释放前不触发
+    } else if (s_scrActive) {
+      wakeScreen();
+      boot.suppress = true;       // 唤醒那一下不当作按键事件
+    } else if (boot.waitSecond) {
+      if (nowMs - boot.upMs <= KEY_DBL_MS) {
+        boot.secondDown = true;
+      } else {
+        Event e{}; e.type = Event::KEY; emit(e);
+      }
       boot.waitSecond = false;
-      boot.suppress = true;
-      Event e{}; e.type = Event::BACK;
-      changed |= mgr.dispatch(e);
-    } else {
-      boot.waitSecond = false;
-      boot.downMs = nowMs;
-      boot.suppress = false;
     }
-  } else if (!boot.stable && boot.prev) {                // 松开沿
-    if (boot.suppress) {
+  }
+  if (boot.stable && !boot.ignoreUntilRelease && !boot.suppress && !boot.longFired &&
+      nowMs - boot.downMs >= BOOT_LONG_MS) {
+    boot.longFired = true;
+    boot.waitSecond = false;
+    boot.secondDown = false;
+    Event e{}; e.type = Event::KEY_LONG; emit(e);
+  }
+  if (bootRelease) {
+    if (boot.ignoreUntilRelease) {
+      boot.ignoreUntilRelease = false;
+    } else if (boot.suppress) {
       boot.suppress = false;
+    } else if (boot.longFired) {
+      // 长按已处理
+    } else if (boot.secondDown) {
+      boot.secondDown = false;
+      Event e{}; e.type = Event::BACK; emit(e);
     } else if (nowMs - boot.downMs >= 25) {
       boot.waitSecond = true;
       boot.upMs = nowMs;
     }
   }
-  if (boot.waitSecond && !boot.stable && nowMs - boot.upMs > 420) {
+  if (boot.waitSecond && !boot.stable && nowMs - boot.upMs > KEY_DBL_MS) {
     boot.waitSecond = false;
-    Event e{}; e.type = Event::KEY;
-    changed |= mgr.dispatch(e);
+    Event e{}; e.type = Event::KEY; emit(e);
   }
   boot.prev = boot.stable;
 
-  btnStable(PIN_PWR_KEY, pwr, nowMs);
-  if (pwr.stable && !pwr.prev) {
+  // ---- PWR ----
+  btnStable(PIN_PWR_KEY, pwr);
+  bool pwrPress = pwr.stable && !pwr.prev;
+  bool pwrRelease = !pwr.stable && pwr.prev;
+  if (pwrPress) {
     pwr.downMs = nowMs;
     pwr.longFired = false;
-  }
-  if (pwr.stable) {
-    if (!pwr.longFired && !pwr.ignoreUntilRelease && nowMs - pwr.downMs >= PWR_LONG_MS) {
-      pwr.longFired = true;
-      doPowerOff();
+    pwr.secondDown = false;
+    pwr.suppress = false;
+    if (pwr.ignoreUntilRelease) {
+      // 开机时按着 PWR：释放前不触发
+    } else if (s_scrActive) {
+      wakeScreen();
+      pwr.suppress = true;
+    } else if (pwr.waitSecond) {
+      if (nowMs - pwr.upMs <= KEY_DBL_MS) {
+        pwr.secondDown = true;
+      } else {
+        Event e{}; e.type = Event::KEY2; emit(e);
+      }
+      pwr.waitSecond = false;
     }
   }
-  if (!pwr.stable && pwr.prev) {
-    uint32_t held = nowMs - pwr.downMs;
+  if (pwr.stable && !pwr.ignoreUntilRelease && !pwr.longFired &&
+      nowMs - pwr.downMs >= PWR_LONG_MS) {
+    pwr.longFired = true;
+    pwr.waitSecond = false;
+    pwr.secondDown = false;
+    doPowerOff();                 // 长按关机不返回
+  }
+  if (pwrRelease) {
     if (pwr.ignoreUntilRelease) {
       pwr.ignoreUntilRelease = false;
-    } else if (!pwr.longFired && held >= 25) {
-      Event e{}; e.type = Event::KEY2;
-      changed |= mgr.dispatch(e);
+    } else if (pwr.longFired) {
+      // 已关机
+    } else if (pwr.suppress) {
+      pwr.suppress = false;
+    } else if (pwr.secondDown) {
+      pwr.secondDown = false;
+      Event e{}; e.type = Event::CONFIRM; emit(e);
+    } else if (nowMs - pwr.downMs >= 25) {
+      pwr.waitSecond = true;
+      pwr.upMs = nowMs;
     }
+  }
+  if (pwr.waitSecond && !pwr.stable && nowMs - pwr.upMs > KEY_DBL_MS) {
+    pwr.waitSecond = false;
+    Event e{}; e.type = Event::KEY2; emit(e);
   }
   pwr.prev = pwr.stable;
 
-  // 其它 App 请求关机（Power app / Settings）
+  // ---------------- 屏保空闲进入 ----------------
+  if (!s_scrActive && s_lastActivity && nowMs - s_lastActivity >= SCREENSAVER_IDLE_MS) {
+    Serial.printf("[ss] idle %lus, show screensaver (sd=%d)\n",
+                  (unsigned long)((nowMs - s_lastActivity) / 1000), (int)screensaverUsingSD());
+    screensaverRender(canvas);
+    display.flush(canvas);
+    s_scrActive = true;
+    changed = false;
+  }
+
+  // ---------------- 关机 / 深睡请求 ----------------
   if (g_powerOffReq) {
     g_powerOffReq = false;
     doPowerOff();
   }
+  if (g_deepSleepReq) {
+    g_deepSleepReq = false;
+    systemDeepSleep();
+  }
 
-  // 状态栏变化（分钟、电量、WiFi）也触发重绘
+  // 状态栏变化（分钟、电量、WiFi）也触发重绘（屏保期间不刷）
   static uint32_t lastSig = 0;
   static uint32_t lastSigMs = 0;
-  if (millis() - lastSigMs >= 500) {
+  if (!s_scrActive && millis() - lastSigMs >= 500) {
     lastSigMs = millis();
     uint32_t sig = uiStatusSignature();
     if (sig != lastSig) {
@@ -243,7 +360,7 @@ void loop() {
     }
   }
 
-  if (changed) {
+  if (changed && !s_scrActive) {
     mgr.draw(canvas);
     uiStatusBar(canvas);
     display.flush(canvas);     // 内部整帧局刷（0.3s）

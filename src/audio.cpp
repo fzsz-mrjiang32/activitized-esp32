@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "ble_audio.h"
 #include "config.h"
 #include "bus.h"
 #include <Wire.h>
@@ -6,6 +7,8 @@
 #include <ESP_I2S.h>
 #include <WiFi.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/queue.h>
@@ -167,13 +170,15 @@ static void hwClose() {
   s_hwRate = 0;
 }
 
-// ------------------------- 音源（本地文件 / HTTP 流） -------------------------
+// ------------------------- 音源（本地文件 / HTTPS 流） -------------------------
+// 所有字段都在堆上分配（AudioSrc 本身由任务 new 出来），避免 TLS + HTTPClient
+// 的大对象压在音频任务栈上导致 Stack canary / 崩溃。
 struct AudioSrc {
   bool isUrl = false;
   bool eof = false;
   bool opened = false;
   File file;
-  WiFiClient wc;
+  WiFiClientSecure secure;
   HTTPClient http;
   NetworkClient* stream = nullptr;
   uint32_t total = 0;
@@ -182,6 +187,21 @@ struct AudioSrc {
   int pendingLen = 0;
   int pendingPos = 0;
 
+  static bool isHttps(const String& u) { return u.startsWith("https://"); }
+
+  static String resolveLocation(const String& base, const String& loc) {
+    if (loc.startsWith("https://")) return loc;
+    if (loc.startsWith("http://")) return String();
+    if (loc.startsWith("//")) return String("https:") + loc;
+    if (loc.startsWith("/")) {
+      int slash = base.indexOf('/', 8);
+      String origin = slash > 0 ? base.substring(0, slash) : base;
+      return origin + loc;
+    }
+    int slash = base.lastIndexOf('/');
+    return (slash > 8 ? base.substring(0, slash + 1) : base + "/") + loc;
+  }
+
   bool open(const char* path, bool url) {
     isUrl = url;
     eof = false;
@@ -189,12 +209,12 @@ struct AudioSrc {
     pendingLen = pendingPos = 0;
     pos = 0;
     total = 0;
+    if (!path) return false;
     if (!url) {
       file = SD_MMC.open(path, FILE_READ);
-      if (!file || file.isDirectory()) { file.close(); return false; }
+      if (!file || file.isDirectory()) { if (file) file.close(); return false; }
       total = (uint32_t)file.size();
       if (total < 16) { file.close(); return false; }
-      // 跳过 ID3v2
       uint8_t hdr[10];
       if (file.read(hdr, 10) == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
         uint32_t tagSize = ((uint32_t)(hdr[6] & 0x7F) << 21) |
@@ -212,43 +232,76 @@ struct AudioSrc {
       return true;
     }
 
+    String cur(path);
+    if (!isHttps(cur)) {
+      Serial.printf("[music] refuse non-HTTPS stream: %s\n", cur.c_str());
+      return false;
+    }
     if (WiFi.status() != WL_CONNECTED) return false;
-    http.setTimeout(10000);
-    http.setFollowRedirects(HTTPC_FORCE_FOLLOW_REDIRECTS);
-    if (!http.begin(wc, String(path))) return false;
-    http.addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
-    http.addHeader("Referer", "http://music.163.com/");
-    const char* keys[] = {"Content-Type"};
-    http.collectHeaders(keys, 1);
-    int code = http.GET();
-    if (code != HTTP_CODE_OK) { http.end(); wc.stop(); return false; }
+
+    // 手动跟随重定向，只允许 https，最多 3 跳
+    int code = 0;
+    for (int hop = 0; hop < 4; hop++) {
+      secure.setInsecure();
+      secure.setTimeout(6000);
+      http.setTimeout(8000);
+      http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
+      http.setReuse(false);
+      if (!http.begin(secure, cur)) return false;
+      http.addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
+      http.addHeader("Referer", "https://music.163.com/");
+      http.addHeader("Accept", "*/*");
+      code = http.GET();
+      if (code == HTTP_CODE_MOVED_PERMANENTLY || code == HTTP_CODE_FOUND ||
+          code == HTTP_CODE_SEE_OTHER || code == HTTP_CODE_TEMPORARY_REDIRECT ||
+          code == HTTP_CODE_PERMANENT_REDIRECT) {
+        String loc = http.header("Location");
+        http.end();
+        secure.stop();
+        String next = resolveLocation(cur, loc);
+        if (next.length() == 0 || !isHttps(next)) {
+          Serial.printf("[music] refuse non-HTTPS redirect: %s\n", loc.c_str());
+          return false;
+        }
+        cur = next;
+        continue;
+      }
+      break;
+    }
+    if (code != HTTP_CODE_OK) {
+      Serial.printf("[music] stream http %d: %s\n", code, cur.c_str());
+      http.end();
+      secure.stop();
+      return false;
+    }
     String ct = http.header("Content-Type");
     ct.toLowerCase();
     if (ct.length() && ct.indexOf("audio") < 0 && ct.indexOf("octet-stream") < 0 &&
         ct.indexOf("mpeg") < 0) {
       Serial.printf("[music] not audio: %s\n", ct.c_str());
-      http.end(); wc.stop();
+      http.end(); secure.stop();
       return false;
     }
     int sz = http.getSize();
-    if (sz > 0 && sz < 4096) { http.end(); wc.stop(); return false; }
+    if (sz > 0 && sz < 4096) { http.end(); secure.stop(); return false; }
     total = sz > 0 ? (uint32_t)sz : 0;
     stream = http.getStreamPtr();
-    if (!stream) { http.end(); wc.stop(); return false; }
+    if (!stream) { http.end(); secure.stop(); return false; }
 
     // 跳过 ID3v2（若前 10 字节不是 ID3，则放回 pending 缓冲）
     uint8_t hdr[10];
     int got = 0;
     uint32_t t0 = millis();
-    while (got < 10 && millis() - t0 < 4000) {
+    while (got < 10 && millis() - t0 < 3500) {
       int av = stream->available();
       if (av > 0) {
         int n = stream->read(hdr + got, (10 - got) < av ? (10 - got) : av);
         if (n > 0) got += n;
+        else vTaskDelay(pdMS_TO_TICKS(1));
       } else if (!stream->connected()) {
         break;
       } else {
-        delay(2);
+        vTaskDelay(pdMS_TO_TICKS(2));
       }
     }
     pos = got;
@@ -258,13 +311,16 @@ struct AudioSrc {
                          ((uint32_t)(hdr[8] & 0x7F) << 7) |
                          ((uint32_t)(hdr[9] & 0x7F));
       uint32_t skip = tagSize + ((hdr[5] & 0x10) ? 10 : 0);
+      // 防止超大 tag 让跳过循环卡死
+      if (skip > 512UL * 1024UL) skip = 0;
       uint8_t tmp[64];
-      while (skip > 0) {
+      uint32_t t1 = millis();
+      while (skip > 0 && millis() - t1 < 6000) {
         int want = skip > sizeof(tmp) ? (int)sizeof(tmp) : (int)skip;
         int n = stream->read(tmp, want);
-        if (n > 0) { skip -= n; pos += n; }
+        if (n > 0) { skip -= (uint32_t)n; pos += (uint32_t)n; }
         else if (!stream->connected()) break;
-        else delay(2);
+        else vTaskDelay(pdMS_TO_TICKS(1));
       }
     } else {
       pendingLen = got;
@@ -275,13 +331,13 @@ struct AudioSrc {
     return true;
   }
 
-  // 返回值：>0 读到字节；0 暂时无数据；<0 EOF/错误
+  // >0 读到字节；0 暂时无数据；<0 EOF/错误
   int read(uint8_t* buf, int len) {
     if (eof) return -1;
     if (!isUrl) {
       int n = file.read(buf, len);
       if (n <= 0) { eof = true; return -1; }
-      pos += n;
+      pos += (uint32_t)n;
       return n;
     }
     if (pendingPos < pendingLen) {
@@ -293,21 +349,21 @@ struct AudioSrc {
     }
     if (!stream) { eof = true; return -1; }
     uint32_t t0 = millis();
-    while (millis() - t0 < 6000) {
+    while (millis() - t0 < 2500) {
       int av = stream->available();
       if (av > 0) {
         int want = len < av ? len : av;
         int n = stream->read(buf, want);
-        if (n > 0) { pos += n; return n; }
+        if (n > 0) { pos += (uint32_t)n; return n; }
         if (n < 0) break;
+        vTaskDelay(pdMS_TO_TICKS(1));
       } else if (!stream->connected()) {
         eof = true;
         return -1;
       } else {
-        delay(2);
+        vTaskDelay(pdMS_TO_TICKS(2));
       }
     }
-    // 等待超时：若连接已断则视为结束，否则返回 0 让上层重试
     if (!stream->connected()) { eof = true; return -1; }
     return 0;
   }
@@ -316,7 +372,7 @@ struct AudioSrc {
     if (!opened) return;
     if (isUrl) {
       http.end();
-      wc.stop();
+      secure.stop();
       stream = nullptr;
     } else {
       file.close();
@@ -328,13 +384,21 @@ struct AudioSrc {
 // ------------------------- 播放任务 -------------------------
 static const int BUF_SZ = 16384;
 
+static void* allocLarge(size_t n) {
+  void* p = nullptr;
+  if (psramFound()) p = heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!p) p = malloc(n);
+  return p;
+}
+
 static void audioTask(void*) {
   mp3dec_t* dec = (mp3dec_t*)malloc(sizeof(mp3dec_t));
   int16_t* pcm = (int16_t*)malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t));
-  int16_t* out = (int16_t*)malloc(MINIMP3_MAX_SAMPLES_PER_FRAME * 2 * sizeof(int16_t));
-  uint8_t* buf = (uint8_t*)malloc(BUF_SZ);
-  uint8_t* zero = (uint8_t*)calloc(1, 2048);
+  int16_t* out = (int16_t*)allocLarge(MINIMP3_MAX_SAMPLES_PER_FRAME * 2 * sizeof(int16_t));
+  uint8_t* buf = (uint8_t*)allocLarge(BUF_SZ);
+  uint8_t* zero = (uint8_t*)allocLarge(2048);
   if (!dec || !pcm || !out || !buf || !zero) {
+    Serial.println("[music] alloc failed");
     s_state = MUSIC_ERROR;
     vTaskDelete(nullptr);
     return;
@@ -361,17 +425,18 @@ static void audioTask(void*) {
     uint32_t nextTotalMs = 0;
 
     while (true) {
-      AudioSrc src;
-      if (!src.open(curPath, curStream)) {
+      AudioSrc* src = new AudioSrc();
+      if (!src) { s_state = MUSIC_ERROR; break; }
+      if (!src->open(curPath, curStream)) {
         Serial.printf("[music] open failed: %s\n", curPath);
+        delete src;
         s_state = MUSIC_ERROR;
-        // 消费掉队列里的新命令（比如用户马上又点了另一首）
         Cmd cx;
         while (xQueueReceive(s_q, &cx, 0) == pdTRUE) {
           if (cx.type == CMD_PLAY) {
             pendingPlay = true;
-            strncpy(nextPath, cx.path, sizeof(nextPath) - 1);
-            strncpy(nextTitle, cx.title, sizeof(nextTitle) - 1);
+            strncpy(nextPath, cx.path, sizeof(nextPath) - 1); nextPath[sizeof(nextPath)-1]=0;
+            strncpy(nextTitle, cx.title, sizeof(nextTitle) - 1); nextTitle[sizeof(nextTitle)-1]=0;
             nextStream = cx.isStream != 0;
             nextTotalMs = cx.totalMs;
           }
@@ -387,12 +452,10 @@ static void audioTask(void*) {
         break;
       }
 
-      strncpy(s_path, curPath, sizeof(s_path) - 1);
-      s_path[sizeof(s_path) - 1] = 0;
-      strncpy(s_title, curTitle, sizeof(s_title) - 1);
-      s_title[sizeof(s_title) - 1] = 0;
+      strncpy(s_path, curPath, sizeof(s_path) - 1); s_path[sizeof(s_path) - 1] = 0;
+      strncpy(s_title, curTitle, sizeof(s_title) - 1); s_title[sizeof(s_title) - 1] = 0;
       s_stream = curStream;
-      s_size = src.total;
+      s_size = src->total;
       s_pos = 0;
       s_elapsedMs = 0;
       s_totalMs = curTotalMs;
@@ -407,14 +470,16 @@ static void audioTask(void*) {
       int offset = 0, bytes = 0;
       bool eof = false;
 
-      auto refill = [&]() {
+      // 整理缓冲：把未消费数据移到开头，再尽量填满
+      auto refill = [&](bool force) {
         if (eof) return;
         if (offset > 0) {
-          memmove(buf, buf + offset, bytes);
+          if (bytes > 0) memmove(buf, buf + offset, (size_t)bytes);
           offset = 0;
         }
+        if (!force && bytes >= BUF_SZ / 2) return;
         if (bytes < BUF_SZ) {
-          int n = src.read(buf + bytes, BUF_SZ - bytes);
+          int n = src->read(buf + bytes, BUF_SZ - bytes);
           if (n > 0) bytes += n;
           else if (n < 0) eof = true;
         }
@@ -447,7 +512,7 @@ static void audioTask(void*) {
         }
 
         // 3. 补数据
-        if (!eof && bytes < BUF_SZ / 2) refill();
+        if (!eof) refill(false);
         if (bytes == 0) {
           if (eof) break;
           vTaskDelay(pdMS_TO_TICKS(2));
@@ -456,28 +521,37 @@ static void audioTask(void*) {
 
         // 4. 解码一帧
         mp3dec_frame_info_t mi;
+        memset(&mi, 0, sizeof(mi));
         int samples = mp3dec_decode_frame(dec, buf + offset, bytes, pcm, &mi);
         if (mi.frame_bytes <= 0) {
-          if (bytes <= 0) {
-            if (eof) break;
-            refill();
-            if (bytes <= 0) vTaskDelay(pdMS_TO_TICKS(2));
-            continue;
-          }
           if (eof && bytes < 4) break;
           offset++; bytes--;   // 滑动一字节重新找同步字
+          if (offset >= BUF_SZ || bytes <= 0) {
+            if (eof) break;
+            offset = 0; bytes = 0;
+          }
+          continue;
+        }
+        // 关键修复：帧长度大于当前缓冲（缓冲/流被截断时）绝不能直接相减，
+        // 否则 bytes 变成负数，下一次 buf+offset 越界读取导致崩溃。
+        if (mi.frame_bytes > bytes) {
+          if (eof) break;
+          refill(true);        // 会先把 offset>0 的部分挪到开头
+          if (bytes == 0) { vTaskDelay(pdMS_TO_TICKS(2)); continue; }
+          // 若剩余数据不足以组成完整帧且对端已断开，退出
+          if (eof && mi.frame_bytes > bytes) break;
           continue;
         }
         offset += mi.frame_bytes;
         bytes -= mi.frame_bytes;
-        s_pos = src.pos > (uint32_t)bytes ? src.pos - (uint32_t)bytes : 0;
+        s_pos = src->pos > (uint32_t)bytes ? src->pos - (uint32_t)bytes : 0;
         s_rate = (uint16_t)mi.hz;
         s_kbps = (uint16_t)mi.bitrate_kbps;
         s_channels = (uint8_t)mi.channels;
 
         if (samples <= 0 || mi.hz <= 0) continue;
 
-        if (!src.isUrl && s_totalMs == 0 && s_size > 0 && mi.bitrate_kbps > 0) {
+        if (!src->isUrl && s_totalMs == 0 && s_size > 0 && mi.bitrate_kbps > 0) {
           s_totalMs = (uint32_t)((uint64_t)s_size * 8ULL / (uint64_t)mi.bitrate_kbps);
         }
         s_elapsedMs += (uint32_t)((uint64_t)samples * 1000ULL / (uint64_t)mi.hz);
@@ -504,13 +578,18 @@ static void audioTask(void*) {
           if (nOut > MINIMP3_MAX_SAMPLES_PER_FRAME) nOut = MINIMP3_MAX_SAMPLES_PER_FRAME;
           memcpy(out, pcm, (size_t)nOut * sizeof(int16_t));
         }
-        s_i2s.write((const uint8_t*)out, (size_t)nOut * sizeof(int16_t));
+        if (nOut > 0) {
+          s_i2s.write((const uint8_t*)out, (size_t)nOut * sizeof(int16_t));
+          // 播音槽（BLE）已就绪时同步推一份 PCM 到 BLE 环形缓冲（非阻塞）
+          if (bleSpeakerActive()) bleSpeakerPushPcm(out, (size_t)nOut);
+        }
       }
 
       if (!pendingPlay) {
         if (s_state != MUSIC_ERROR) s_state = MUSIC_IDLE;
       }
-      src.close();
+      src->close();
+      delete src;
       hwClose();
       if (pendingPlay) {
         pendingPlay = false;
@@ -529,7 +608,9 @@ static void audioTask(void*) {
 void musicInit() {
   if (s_q) return;
   s_q = xQueueCreate(4, sizeof(Cmd));
-  xTaskCreatePinnedToCore(audioTask, "music", 16 * 1024, nullptr, 2, nullptr, 0);
+  // TLS/HTTP 曾在 16KB 栈上触发溢出：这里给足 24KB，并把大对象全部放到堆上
+  BaseType_t ok = xTaskCreatePinnedToCore(audioTask, "music", 24 * 1024, nullptr, 2, nullptr, 0);
+  if (ok != pdPASS) Serial.println("[music] task create failed");
 }
 
 static const char* baseName(const char* path) {

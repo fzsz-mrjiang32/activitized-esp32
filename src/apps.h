@@ -18,3 +18,6 @@ extern const App settingsApp;
 extern const App aboutApp;
 extern const App powerApp;
 extern const App touchCalApp;
+extern const App githubApp;
+extern const App mailApp;
+extern const App bleApp;

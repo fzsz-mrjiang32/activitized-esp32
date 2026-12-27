@@ -61,4 +61,11 @@
 
 // ---- 布局 / 交互参数 ----
 #define PWR_LONG_MS   1500   // PWR 长按关机时间
+#define BOOT_LONG_MS  800    // BOOT 长按（输入模式下提交/发送）
+#define KEY_DBL_MS    420    // 按键双击判定窗口
 #define PIN_LEN       4      // Authenticator 密码位数
+
+// ---- 屏保 / 深度睡眠 ----
+#define SCREENSAVER_IDLE_MS (60UL * 1000UL)   // 无操作 60s 进入屏保
+#define SCREENSAVER_DIM_AFTER_SLEEP 0         // 保留
+#define BLE_DEVICE_NAME "Activitized-ePaper"

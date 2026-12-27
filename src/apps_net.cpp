@@ -4,6 +4,9 @@
 #include "net.h"
 #include "store.h"
 #include "keyboard.h"
+#include "component.h"
+#include "httpcache.h"
+#include "screensaver.h"
 #include <time.h>
 #include <stdio.h>
 
@@ -155,12 +158,7 @@ static bool wifiEvent(void* p, const Event& e) {
   }
 
   if (s->st == WS_KEY || s->st == WS_SSID) {
-    int r = 0;
-    if (e.type == Event::TAP)        r = s->kb.handleTap(e.x, e.y);
-    else if (e.type == Event::SWIPE) r = s->kb.handleSwipe(e.dx, e.dy);
-    else if (e.type == Event::KEY)   r = s->kb.handleConfirm();     // BOOT 单击
-    else if (e.type == Event::KEY2)  r = s->kb.handleBackspace();   // PWR 短按
-    else return false;
+    int r = s->kb.handleEvent(e);
     if (r == 2) {
       String val = String(s->kb.text());
       s->kb.close();
@@ -176,7 +174,8 @@ static bool wifiEvent(void* p, const Event& e) {
       s->pass = val;
       return wifiStartConnect(s, s->ssid, s->pass);
     }
-    return r == 1;
+    if (r < 0) { s->kb.close(); s->st = WS_LIST; return true; }
+    return r != 0;
   }
 
   if (e.type == Event::TICK) {
@@ -232,7 +231,8 @@ static bool wifiEvent(void* p, const Event& e) {
     return true;
   }
   if (e.type == Event::KEY || e.type == Event::KEY2) {
-    int step = (e.type == Event::KEY) ? 2 : -2;
+    // 列表模式：BOOT 向上翻，PWR 向下翻
+    int step = (e.type == Event::KEY) ? -2 : 2;
     int total = s->n + 1;
     int maxFirst = total > WL_ROWS ? total - WL_ROWS : 0;
     s->first = constrain(s->first + step, 0, maxFirst);
@@ -356,70 +356,128 @@ const App syncApp = {
 };
 
 // ============================== Settings ==============================
+// 声明式组件数组 + ComponentPanel 统一渲染/焦点分发。
+// 布局可滚动（10 项，可见 8 行），BOOT=上一项，PWR=下一项，PWR 双击=确定。
+static const int kSetCount = 10;
+static const char* kSetItems[kSetCount] = {
+  "WiFi 设置", "时间同步", "清除 PIN", "触摸校准", "SD 卡状态",
+  "格式化 SD 卡", "清除网络缓存", "深度睡眠", "关于", "关机"
+};
+static const int ST_Y0 = 17, ST_RH = 22, ST_H = 20, ST_W = 186, ST_X = 4, ST_VIS = 8;
+COMPONENT_ASSERT_TOUCHABLE(ST_W, ST_H);
+
 struct SetState {
   String msg;
   int sel = 0;
+  int first = 0;
   int confirm = -1;
-  int tapIdx = -1;
+  Button* btns[ST_VIS] = {nullptr};
+  ComponentPanel panel;
 };
 
-static void* setCreate() { return new SetState(); }
-static void setDestroy(void* p) { delete (SetState*)p; }
+static void setSync(SetState* s);
 
-static const int kSetCount = 8;
-static const char* kSetItems[kSetCount] = {
-  "WiFi 设置", "时间同步", "清除 PIN", "触摸校准",
-  "SD 卡状态", "格式化 SD 卡", "关于", "关机"
-};
-static const int ST_Y0 = 18, ST_RH = 21, ST_H = 19;
+static void setDestroy(void* p) {
+  SetState* s = (SetState*)p;
+  for (int i = 0; i < ST_VIS; i++) delete s->btns[i];
+  delete s;
+}
+
+static void setActivate(SetState* s, int idx);
+
+static void* setCreate() {
+  SetState* s = new SetState();
+  for (int i = 0; i < ST_VIS; i++) {
+    CBox b(ST_X, ST_Y0 + i * ST_RH, ST_W, ST_H);
+    s->btns[i] = new Button(b, "", nullptr, (uint8_t)i, true, TF_SMALL, Button::ALIGN_LEFT);
+    s->panel.add(s->btns[i]);
+  }
+  setSync(s);
+  s->panel.focus(0);
+  return s;
+}
+
+// 让焦点项始终落在可见窗口内
+static void setEnsureVisible(SetState* s) {
+  if (s->sel < 0) s->sel = 0;
+  if (s->sel >= kSetCount) s->sel = kSetCount - 1;
+  if (s->sel < s->first) s->first = s->sel;
+  if (s->sel >= s->first + ST_VIS) s->first = s->sel - ST_VIS + 1;
+  if (s->first < 0) s->first = 0;
+  if (s->first > kSetCount - ST_VIS) s->first = kSetCount - ST_VIS;
+}
+
+// 同步可见按钮的标签/回调与焦点
+static void setSync(SetState* s) {
+  for (int i = 0; i < ST_VIS; i++) {
+    int idx = s->first + i;
+    if (!s->btns[i]) continue;
+    if (idx < kSetCount) {
+      s->btns[i]->setLabel(kSetItems[idx]);
+      s->btns[i]->setCallback([s, idx]() { setActivate(s, idx); });
+    } else {
+      s->btns[i]->setLabel("");
+      s->btns[i]->setCallback(nullptr);
+    }
+  }
+  int fi = s->sel - s->first;
+  if (fi >= 0 && fi < ST_VIS) s->panel.focus(fi);
+}
 
 static void setDraw(void* p, Canvas& c) {
   SetState* s = (SetState*)p;
   c.fillScreen(0);
-  for (int i = 0; i < kSetCount; i++) {
-    int y = ST_Y0 + i * ST_RH;
-    bool sel = (i == s->sel);
-    if (sel) {
-      c.drawRoundRect(6, y, 188, ST_H, 5, 1);
-      c.fillRoundRect(6, y + 5, 3, ST_H - 10, 1, 1);   // 左侧强调条
-    }
-    txtDraw(c, 18, y + 14, kSetItems[i], TF_SMALL);
-    // 右侧箭头
-    c.drawLine(180, y + 6, 184, y + 9, 1);
-    c.drawLine(184, y + 9, 180, y + 12, 1);
+  setSync(s);
+  s->panel.draw(c);
+
+  // 滚动箭头：顶部/底部还有内容时显示
+  if (s->first > 0) {
+    int ax = 194, ay = ST_Y0 + 8;
+    c.drawLine(ax, ay + 4, ax + 3, ay, 1);
+    c.drawLine(ax + 3, ay, ax + 6, ay + 4, 1);
   }
+  if (s->first + ST_VIS < kSetCount) {
+    int ax = 194, ay = ST_Y0 + ST_VIS * ST_RH - 10;
+    c.drawLine(ax, ay, ax + 3, ay + 4, 1);
+    c.drawLine(ax + 3, ay + 4, ax + 6, ay, 1);
+  }
+  // 当前选中项序号（第 x/10 项）
+  char pos[16];
+  snprintf(pos, sizeof(pos), "%d/%d", s->sel + 1, kSetCount);
+  txtRight(c, 198, 12, pos, TF_SMALL);
+
   if (s->msg.length()) {
     String m = txtEllipsize(c, s->msg, 192, TF_SMALL);
     txtCenter(c, SCR_W / 2, 197, m.c_str(), TF_SMALL);
   } else {
-    txtCenter(c, SCR_W / 2, 197, "BOOT 打开  PWR 下一项", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 197, "BOOT上移 PWR下移 双击确定", TF_SMALL);
   }
 }
 
 static void setActivate(SetState* s, int idx) {
+  if (idx < 0 || idx >= kSetCount) return;
+  int prevConfirm = s->confirm;
+  s->sel = idx;
+  setEnsureVisible(s);
+  s->confirm = -1;
   switch (idx) {
     case 0:
-      s->confirm = -1;
       s->msg = "";
       mgr.push(&wifiApp);
       break;
     case 1:
-      s->confirm = -1;
       s->msg = "";
       mgr.push(&syncApp);
       break;
     case 2:
-      s->confirm = -1;
       authPinClear();
       s->msg = "已清除 PIN";
       break;
     case 3:
-      s->confirm = -1;
       s->msg = "";
       mgr.push(&touchCalApp);
       break;
     case 4: {
-      s->confirm = -1;
       bool r = sdReady() ? true : sdRemount();
       if (r) {
         char b[48];
@@ -431,54 +489,78 @@ static void setActivate(SetState* s, int idx) {
       break;
     }
     case 5:
-      if (s->confirm != 5) {
+      if (prevConfirm != 5) {
         s->confirm = 5;
         s->msg = "再按一次确认格式化（清空卡）";
       } else {
-        s->confirm = -1;
         bool ok = sdFormat();
         s->msg = ok ? "格式化完成，已挂载" : "格式化失败";
         totpLoadFromSD();
       }
       break;
     case 6:
-      s->confirm = -1;
+      httpCacheClear();
+      screensaverReload();
+      s->msg = "网络缓存已清除";
+      break;
+    case 7:
+      if (prevConfirm != 7) {
+        s->confirm = 7;
+        s->msg = "再按一次进入深度睡眠（PWR唤醒）";
+      } else {
+        g_deepSleepReq = true;
+        s->msg = "正在进入深度睡眠...";
+      }
+      break;
+    case 8:
       s->msg = "";
       mgr.push(&aboutApp);
       break;
-    case 7:
-      g_powerOffReq = true;
+    case 9:
+      if (prevConfirm != 9) {
+        s->confirm = 9;
+        s->msg = "再按一次确认关机";
+      } else {
+        g_powerOffReq = true;
+        s->msg = "正在关机...";
+      }
       break;
   }
+  setSync(s);
 }
 
 static bool setEvent(void* p, const Event& e) {
   SetState* s = (SetState*)p;
-  if (e.type == Event::KEY) {          // BOOT 单击：打开当前高亮项
-    setActivate(s, s->sel);
+  // 焦点切换：BOOT 上一项 / PWR 下一项（到边界自动滚动）
+  if (e.type == Event::KEY) {
+    s->sel = (s->sel + kSetCount - 1) % kSetCount;
+    s->confirm = -1;
+    setEnsureVisible(s);
+    setSync(s);
     return true;
   }
-  if (e.type == Event::KEY2) {         // PWR 短按：下一项
+  if (e.type == Event::KEY2) {
     s->sel = (s->sel + 1) % kSetCount;
     s->confirm = -1;
-    s->tapIdx = -1;
+    setEnsureVisible(s);
+    setSync(s);
     return true;
   }
-  if (e.type != Event::TAP) return false;
-  if (e.y < ST_Y0 || e.y >= ST_Y0 + kSetCount * ST_RH) return false;
-  int idx = (e.y - ST_Y0) / ST_RH;
-  if (e.y - (ST_Y0 + idx * ST_RH) >= ST_H) return false;
-  s->sel = idx;
-  s->confirm = -1;
-  // 点按选中；再次点按同一项才打开（避免误触格式化/关机）
-  if (s->tapIdx == idx) {
-    s->tapIdx = -1;
-    setActivate(s, idx);
-  } else {
-    s->tapIdx = idx;
-    s->msg = "再点一次打开";
+  if (e.type == Event::SWIPE) {
+    int step = e.dy < 0 ? 2 : -2;
+    s->sel = constrain(s->sel + step, 0, kSetCount - 1);
+    s->confirm = -1;
+    setEnsureVisible(s);
+    setSync(s);
+    return true;
   }
-  return true;
+  // 触摸 / PWR 双击交给 ComponentPanel 统一分发
+  if (e.type == Event::TAP || e.type == Event::CONFIRM) {
+    bool r = s->panel.handle(e);
+    setSync(s);
+    return r;
+  }
+  return false;
 }
 
 const App settingsApp = {

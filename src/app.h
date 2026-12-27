@@ -4,9 +4,10 @@
 
 struct Event {
   // TAP 触摸单击；SWIPE 触摸滑动；TICK 定时；
-  // BACK BOOT 双击（返回）；KEY BOOT 单击（留给当前活动）；
-  // KEY2 PWR 短按（留给当前活动，长按仍为关机）。
-  enum Type : uint8_t { TAP, TICK, BACK, SWIPE, KEY, KEY2 } type;
+  // BACK BOOT 双击（返回）；KEY BOOT 单击；KEY_LONG BOOT 长按（输入模式下提交）；
+  // KEY2 PWR 单击；CONFIRM PWR 双击（控件模式下确定）。
+  // PWR 长按仍由 main 直接处理为关机。
+  enum Type : uint8_t { TAP, TICK, BACK, SWIPE, KEY, KEY2, KEY_LONG, CONFIRM } type;
   int16_t x = 0;
   int16_t y = 0;
   int16_t dx = 0;   // SWIPE：手指总位移（屏幕坐标，向上滑 dy<0）
@@ -28,7 +29,7 @@ struct App {
   uint16_t tickMs;                        // 0 = 不需要定时
 };
 
-// Activity 栈，深度最多 6。栈底永远是 Launcher。
+// Activity 栈，深度最多 8。栈底永远是 Launcher。
 class AppManager {
  public:
   void push(const App* a);
@@ -41,7 +42,7 @@ class AppManager {
 
  private:
   struct Entry { const App* app; void* st; };
-  Entry    _s[6];
+  Entry    _s[8];
   int      _n = 0;
   uint32_t _lastTick = 0;
   uint32_t _now = 0;
@@ -49,3 +50,5 @@ class AppManager {
 
 extern AppManager mgr;   // 定义在 main.cpp
 extern volatile bool g_powerOffReq;   // 任何 App 置位后由 main 执行关机
+extern volatile bool g_deepSleepReq;  // 任何 App 置位后由 main 进入深睡（保持电池锁存）
+void systemDeepSleep();               // 进入深睡（PWR 短按 EXT1 唤醒）

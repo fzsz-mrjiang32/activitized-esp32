@@ -351,16 +351,7 @@ static bool musicEvent(void* p, const Event& e) {
 
   // 键盘优先
   if (s->kb.isOpen()) {
-    if (e.type == Event::BACK) {
-      s->kb.close();
-      return true;
-    }
-    int r = 0;
-    if (e.type == Event::TAP)        r = s->kb.handleTap(e.x, e.y);
-    else if (e.type == Event::SWIPE) r = s->kb.handleSwipe(e.dx, e.dy);
-    else if (e.type == Event::KEY)   r = s->kb.handleConfirm();
-    else if (e.type == Event::KEY2)  r = s->kb.handleBackspace();
-    else return false;
+    int r = s->kb.handleEvent(e);
     if (r == 2) {
       s->keyword = String(s->kb.text());
       s->keyword.trim();
@@ -374,7 +365,8 @@ static bool musicEvent(void* p, const Event& e) {
       }
       return true;
     }
-    return r == 1;
+    if (r < 0) { s->kb.close(); return true; }
+    return r != 0;
   }
 
   if (e.type == Event::BACK) {
@@ -462,7 +454,7 @@ static bool musicEvent(void* p, const Event& e) {
     return true;
   }
   if (e.type == Event::KEY || e.type == Event::KEY2) {
-    int step = (e.type == Event::KEY) ? 2 : -2;
+    int step = (e.type == Event::KEY) ? -2 : 2;   // BOOT 向上翻，PWR 向下翻
     first = constrain(first + step, 0, maxFirst);
     return true;
   }

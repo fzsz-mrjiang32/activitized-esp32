@@ -6,8 +6,7 @@
 #include "online.h"
 #include <Preferences.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <HTTPClient.h>
+#include "httpcache.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -125,20 +124,10 @@ static int jNumArray(const String& s, const char* keyWithBracket, float* out, in
   return cnt;
 }
 
-static String httpsGet(const String& url, int& httpCode) {
-  WiFiClientSecure client;
-  client.setInsecure();
-  client.setTimeout(10000);
-  HTTPClient http;
-  http.setTimeout(12000);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+static String httpsGet(const String& url, int& httpCode, uint32_t ttlMs) {
+  String body;
   httpCode = 0;
-  if (!http.begin(client, url)) return "";
-  int code = http.GET();
-  httpCode = code;
-  if (code != HTTP_CODE_OK) { http.end(); return ""; }
-  String body = http.getString();
-  http.end();
+  if (!httpGetCached(url, "", ttlMs, body, false, &httpCode)) return "";
   return body;
 }
 
@@ -171,7 +160,7 @@ static bool wFetch(WeatherState* s) {
     String url = String("https://geocoding-api.open-meteo.com/v1/search?name=") +
                  urlEncode(s->city) + "&count=1&language=zh&format=json";
     int hc = 0;
-    String body = httpsGet(url, hc);
+    String body = httpsGet(url, hc, 7UL * 24UL * 60UL * 60UL * 1000UL);
     if (body.length() == 0) {
       Serial.printf("[weather] geocode failed http=%d\n", hc);
       s->err = "城市查询失败";
@@ -196,7 +185,7 @@ static bool wFetch(WeatherState* s) {
            "&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=3",
            (double)s->lat, (double)s->lon);
   int hc = 0;
-  String body = httpsGet(url, hc);
+  String body = httpsGet(url, hc, 10UL * 60UL * 1000UL);
   if (body.length() == 0) {
     Serial.printf("[weather] forecast failed http=%d\n", hc);
     s->err = "天气服务连接失败";
@@ -328,16 +317,7 @@ static bool weatherEvent(void* p, const Event& e) {
   WeatherState* s = (WeatherState*)p;
 
   if (s->kb.isOpen()) {
-    if (e.type == Event::BACK) {
-      s->kb.close();
-      return true;
-    }
-    int r = 0;
-    if (e.type == Event::TAP)        r = s->kb.handleTap(e.x, e.y);
-    else if (e.type == Event::SWIPE) r = s->kb.handleSwipe(e.dx, e.dy);
-    else if (e.type == Event::KEY)   r = s->kb.handleConfirm();
-    else if (e.type == Event::KEY2)  r = s->kb.handleBackspace();
-    else return false;
+    int r = s->kb.handleEvent(e);
     if (r == 2) {
       String val = String(s->kb.text());
       s->kb.close();
@@ -350,7 +330,8 @@ static bool weatherEvent(void* p, const Event& e) {
       }
       return true;
     }
-    return r == 1;
+    if (r < 0) { s->kb.close(); return true; }
+    return r != 0;
   }
 
   if (e.type == Event::TICK) {
