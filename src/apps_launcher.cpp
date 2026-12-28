@@ -28,11 +28,12 @@ static const LauncherItem kItems[] = {
   {&githubApp,    IC_GITHUB,    "GitHub"},
   {&mailApp,      IC_MAIL,      "邮件"},
   {&bleApp,       IC_BLUETOOTH, "蓝牙"},
+  {&sshApp,       IC_SSH,       "SSH"},
 };
 static const int kItemCount = (int)(sizeof(kItems) / sizeof(kItems[0]));
 static const int COLS = 3, ROWS = 3;
 static const int PER_PAGE = COLS * ROWS;                          // 9
-static const int PAGE_COUNT = (kItemCount + PER_PAGE - 1) / PER_PAGE;  // 18 项 = 2 页
+static const int PAGE_COUNT = (kItemCount + PER_PAGE - 1) / PER_PAGE;  // 19 项 = 3 页
 
 // 网格几何
 static const int GRID_X = 4, GRID_Y = 17;

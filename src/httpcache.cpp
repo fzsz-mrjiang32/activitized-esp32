@@ -8,6 +8,7 @@
 namespace {
 const int kMaxEntries = 6;
 const int kMaxBodyBytes = 24576;
+const int kMaxFetchBytes = 49152;
 
 struct CacheEntry {
   String url;
@@ -111,6 +112,8 @@ bool httpsGetRaw(const String& url, const String& headers, String& out,
     http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
     http.setReuse(false);
     if (!http.begin(client, cur)) return false;
+    const char* collectKeys[] = {"Location"};
+    http.collectHeaders(collectKeys, 1);
     addHeaders(http, headers);
     int code = http.GET();
     if (statusOut) *statusOut = code;
@@ -136,7 +139,7 @@ bool httpsGetRaw(const String& url, const String& headers, String& out,
     }
     // 限制响应体大小，防止 OOM
     int size = http.getSize();
-    if (size > kMaxBodyBytes && size > 0) {
+    if (size > kMaxFetchBytes && size > 0) {
       Serial.printf("[http] body too large: %d\n", size);
       http.end();
       client.stop();
@@ -145,7 +148,7 @@ bool httpsGetRaw(const String& url, const String& headers, String& out,
     out = http.getString();
     http.end();
     client.stop();
-    if ((int)out.length() > kMaxBodyBytes) {
+    if ((int)out.length() > kMaxFetchBytes) {
       out = "";
       return false;
     }

@@ -48,11 +48,15 @@ static void initTime() {
   settimeofday(&tv, nullptr);
 }
 
-// 关机：屏休眠、音频断电、释放电池自锁（GPIO17 低），USB 供电时深睡
+// 关机：先全刷屏保，再屏休眠、音频断电、释放电池自锁（GPIO17 低），USB 供电时深睡
 static void doPowerOff() {
   Serial.println("power off...");
   musicStop();
-  display.hibernate();
+  screensaverRender(canvas);
+  // 用完整全刷波形刷完屏保并等面板 BUSY 结束、进入深睡，之后才能断电；
+  // 否则电池供电时一拉低 VBAT_CTRL 立即掉电，屏保只刷新了一半。
+  display.flushFullAndSleep(canvas);
+  delay(60);
   digitalWrite(PIN_PA_CTRL, LOW);
   digitalWrite(PIN_AUDIO_PWR, HIGH);   // 音频电源关
   digitalWrite(PIN_LED, HIGH);         // LED 灭
@@ -67,11 +71,13 @@ static void doPowerOff() {
   esp_deep_sleep_start();
 }
 
-// 深度睡眠（不休掉电池锁存）：PWR 短按（低电平）经 EXT1 唤醒，唤醒后重新走 setup
+// 深度睡眠（不休掉电池锁存）：先全刷屏保，PWR 短按（低电平）经 EXT1 唤醒，唤醒后重新走 setup
 void systemDeepSleep() {
   Serial.println("[sys] enter deep sleep (PWR wake)...");
   musicStop();
-  display.hibernate();
+  screensaverRender(canvas);
+  display.flushFullAndSleep(canvas);
+  delay(60);
   digitalWrite(PIN_PA_CTRL, LOW);
   digitalWrite(PIN_AUDIO_PWR, HIGH);
   digitalWrite(PIN_LED, HIGH);

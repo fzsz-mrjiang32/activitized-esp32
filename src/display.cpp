@@ -70,8 +70,13 @@ void EpaperDisplay::writeBytes(const uint8_t* data, int len) {
 }
 
 // 官方 read_busy(): LOW=idle, HIGH=busy
-void EpaperDisplay::readBusy() {
+void EpaperDisplay::readBusy(uint32_t timeoutMs) {
+  uint32_t t0 = millis();
   while (digitalRead(PIN_EPD_BUSY) == HIGH) {
+    if (millis() - t0 >= timeoutMs) {
+      Serial.printf("[epd] WARN busy timeout %lums\n", (unsigned long)(millis() - t0));
+      return;
+    }
     delay(5);
   }
 }
@@ -262,8 +267,33 @@ bool EpaperDisplay::flush(const Canvas& c, bool forceFull) {
   return true;
 }
 
+void EpaperDisplay::flushFullAndSleep(const Canvas& c) {
+  uint32_t t0 = millis();
+
+  // 开机之后屏一直工作在局刷 LUT + 0x37 局刷模式；这里不能直接调用
+  // displayBaseImage()：那样 0xC7 会沿用局刷波形，加上随后又做 initPartial()
+  // 复位触发一次 0xC0，屏幕经常只刷了一部分就被断电（关机后屏保没刷完）。
+  // 正确做法：先重新初始化回完整波形（epdInit 内含硬件复位 + 全刷 LUT），
+  // 再写新旧 RAM 做全刷，最后直接让面板深睡，不再切回局刷。
+  digitalWrite(PIN_EPD_EN, LOW);    // 确保屏供电
+  delay(10);
+  epdInit();
+
+  const uint8_t* src = c.raw();
+  for (int i = 0; i < kBufBytes; i++) _buf[i] = (uint8_t)~src[i];
+
+  displayBaseImage();               // 0x24/0x26 写入 + 0x22 0xC7 全刷，内部 readBusy 阻塞等待
+  _partialReady = false;
+  delay(20);                        // 刷新完成后给电荷泵/面板留一点收尾时间
+  hibernate();                      // 0x10 0x01 深睡 + 关闭 EPD 供电
+  delay(30);
+
+  Serial.printf("[epd] full(poweroff) in %lums\n", (unsigned long)(millis() - t0));
+}
+
 void EpaperDisplay::hibernate() {
   sendCmd(0x10);              // Deep sleep
   sendData(0x01);
+  delay(20);                  // 等深睡命令被面板接收再断电
   digitalWrite(PIN_EPD_EN, HIGH);   // 断电省电（高电平关屏），屏上内容会保留
 }

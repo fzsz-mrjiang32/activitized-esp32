@@ -17,6 +17,10 @@ class EpaperDisplay {
   // 把 canvas 推到屏上。首次调用（或 forceFull=true）做全刷 base image
   // 并切到局刷模式，之后都是 0.3s 局刷。返回是否真的刷了。
   bool flush(const Canvas& c, bool forceFull = false);
+  // 关机/深睡专用：当前处于局刷模式，先重新初始化恢复全刷 LUT/波形，
+  // 写 0x24+0x26 做一次真正的全刷并阻塞等 BUSY 结束，再让面板进深睡。
+  // 必须在切断电池锁存（PIN_VBAT_CTRL=LOW）之前调用。
+  void flushFullAndSleep(const Canvas& c);
   void hibernate();
 
  private:
@@ -28,7 +32,7 @@ class EpaperDisplay {
   void sendCmd(uint8_t cmd);
   void sendData(uint8_t data);
   void writeBytes(const uint8_t* data, int len);
-  void readBusy();
+  void readBusy(uint32_t timeoutMs = 10000);
   void setWindows(uint16_t xs, uint16_t ys, uint16_t xe, uint16_t ye);
   void setCursor(uint16_t xs, uint16_t ys);
   void setLut(const uint8_t* lut);

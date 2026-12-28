@@ -38,10 +38,11 @@ static void wifiDrawList(WifiState* s, Canvas& c) {
   if (s->first > total - WL_ROWS) s->first = total > WL_ROWS ? total - WL_ROWS : 0;
   if (s->first < 0) s->first = 0;
 
-  // 顶部状态行
+  // 顶部状态行（点这里重新扫描）
   String top = netConnected() ? (String("已连接 ") + netIP()) : String("未连接");
-  top = txtEllipsize(c, top, 186, TF_SMALL);
+  top = txtEllipsize(c, top, 156, TF_SMALL);
   txtDraw(c, 6, 27, top.c_str(), TF_SMALL);
+  txtRight(c, 194, 27, "扫描", TF_SMALL);
   c.drawLine(0, 30, SCR_W - 1, 30, 1);
 
   for (int i = 0; i < WL_ROWS; i++) {
@@ -79,7 +80,8 @@ static void wifiDrawList(WifiState* s, Canvas& c) {
     c.drawLine(8, y + WL_RH - 2, 192, y + WL_RH - 2, 1);
   }
   if (s->n == 0) {
-    txtCenter(c, SCR_W / 2, 100, "未找到网络", TF_BODY);
+    txtCenter(c, SCR_W / 2, 104, "未找到网络", TF_BODY);
+    txtCenter(c, SCR_W / 2, 128, "点顶部「扫描」重试", TF_SMALL);
   }
   // 滚动指示
   if (total > WL_ROWS) {
@@ -90,7 +92,7 @@ static void wifiDrawList(WifiState* s, Canvas& c) {
     int ty = WL_Y0 + (WL_ROWS * WL_RH - th) * s->first / (maxFirst > 0 ? maxFirst : 1);
     c.fillRect(196, ty, 3, th, 1);
   }
-  txtCenter(c, SCR_W / 2, 191, "点按连接  BOOT/PWR 滚动", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 193, "点按连接 · 顶部重扫 · 按键翻页", TF_SMALL);
 }
 
 static void wifiDraw(void* p, Canvas& c) {
@@ -104,7 +106,7 @@ static void wifiDraw(void* p, Canvas& c) {
 
   if (s->st == WS_SCAN) {
     txtCenter(c, SCR_W / 2, 90, "正在扫描网络...", TF_BODY);
-    txtCenter(c, SCR_W / 2, 114, "请稍候", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 114, "请稍候（约 2-3 秒）", TF_SMALL);
     return;
   }
   if (s->st == WS_CONNECT) {
@@ -126,7 +128,7 @@ static void wifiDraw(void* p, Canvas& c) {
     } else if (s->notice2.length()) {
       txtCenter(c, SCR_W / 2, 108, s->notice2.c_str(), TF_SMALL);
     }
-    txtCenter(c, SCR_W / 2, 180, "点按继续", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 180, netConnected() ? "点按返回列表" : "点按重新扫描", TF_SMALL);
     return;
   }
   wifiDrawList(s, c);
@@ -181,6 +183,8 @@ static bool wifiEvent(void* p, const Event& e) {
   if (e.type == Event::TICK) {
     if (s->st == WS_SCAN) {
       s->n = netScan(s->items, 12);
+      if (s->n < 0) s->n = 0;
+      Serial.printf("[wifi] ui scan result n=%d\n", s->n);
       // 按信号强度排序
       for (int i = 1; i < s->n; i++) {
         NetScanItem k = s->items[i];
@@ -212,7 +216,7 @@ static bool wifiEvent(void* p, const Event& e) {
 
   if (s->st == WS_RESULT) {
     if (e.type == Event::TAP) {
-      s->st = WS_LIST;
+      s->st = netConnected() ? WS_LIST : WS_SCAN;   // 失败后直接重扫
       return true;
     }
     return false;
@@ -231,7 +235,8 @@ static bool wifiEvent(void* p, const Event& e) {
     return true;
   }
   if (e.type == Event::KEY || e.type == Event::KEY2) {
-    // 列表模式：BOOT 向上翻，PWR 向下翻
+    // 列表模式：BOOT 向上翻，PWR 向下翻；没扫到网络时按任意键重新扫描
+    if (s->n == 0) { s->st = WS_SCAN; return true; }
     int step = (e.type == Event::KEY) ? -2 : 2;
     int total = s->n + 1;
     int maxFirst = total > WL_ROWS ? total - WL_ROWS : 0;
@@ -239,7 +244,10 @@ static bool wifiEvent(void* p, const Event& e) {
     return true;
   }
   if (e.type == Event::TAP) {
+    // 顶部状态行（含右侧「扫描」）= 重新扫描
+    if (e.y >= 15 && e.y < WL_Y0) { s->st = WS_SCAN; return true; }
     if (e.y < WL_Y0) return false;
+    if (s->n == 0 && e.y >= WL_Y0 + WL_RH) { s->st = WS_SCAN; return true; }
     int row = (e.y - WL_Y0) / WL_RH;
     if (row >= WL_ROWS) return false;
     int idx = s->first + row;

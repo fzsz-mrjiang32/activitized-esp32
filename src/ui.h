@@ -24,7 +24,7 @@ enum IconKind : uint8_t {
   // 媒体控制
   IC_PREV, IC_NEXT, IC_PLAY, IC_PAUSE, IC_SEARCH, IC_DISC,
   // 新应用
-  IC_GITHUB, IC_MAIL, IC_BLUETOOTH,
+  IC_GITHUB, IC_MAIL, IC_BLUETOOTH, IC_SSH,
   IC_COUNT
 };
 // 以 (cx, cy) 为中心绘制 40x40 图标；color=1 黑图标，color=0 反白

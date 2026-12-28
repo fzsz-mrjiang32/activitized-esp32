@@ -271,14 +271,15 @@ static void* aboutCreate() {
   txt += "BOOT 双击: 返回（输入模式: 关闭键盘）\n";
   txt += "BOOT 长按: 输入模式下提交\n";
   txt += "PWR 单击: 下一控件/向下翻页（输入模式: 编辑菜单）\n";
-  txt += "PWR 双击: 确定（输入模式: 切换候选词）\n";
+  txt += "PWR 双击: 确定（输入模式: 中文候选翻页）\n";
   txt += "PWR 长按 1.5s: 关机\n";
   txt += "网络: 全部 HTTPS，并带全局请求缓存\n";
   txt += "GitHub: 公共动态，可改用户名\n";
   txt += "邮件: 设置里填写 IMAP 服务器/授权码\n";
   txt += "蓝牙: BLE 双路 GATT 连接（S3 无 A2DP）\n";
+  txt += "SSH: 内置极简 SSH-2 客户端（curve25519/aes128-ctr/密码登录）\n";
   txt += "屏保: 无操作 60s 自动进入，触摸/按键唤醒\n";
-  txt += "输入法: 3x3 九宫格点按即上屏，支持中文拼音\n";
+  txt += "输入法: 4x3 网格（左3x3内容+右列 大小写/OK/删），数字与符号合并，支持中文拼音\n";
   s->text = txt;
   return s;
 }

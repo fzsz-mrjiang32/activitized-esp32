@@ -21,3 +21,4 @@ extern const App touchCalApp;
 extern const App githubApp;
 extern const App mailApp;
 extern const App bleApp;
+extern const App sshApp;

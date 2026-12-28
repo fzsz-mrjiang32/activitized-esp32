@@ -2,39 +2,51 @@
 #include "ui.h"
 #include "cnfont.h"
 #include "component.h"
+#include <ctype.h>
 #include <string.h>
 
-// 尺寸静态断言：九宫格按键、弹出菜单按钮都必须足够大
-COMPONENT_ASSERT_TOUCHABLE(62, 36);   // 九宫格
-COMPONENT_ASSERT_TOUCHABLE(62, 28);   // 种类菜单
-COMPONENT_ASSERT_TOUCHABLE(62, 34);   // 编辑菜单
-
 namespace {
-const char* kMenuLabels[12] = {
-  "中文", "英文", "123",
-  "abc", "jkl", "stu",
-  "ABC", "JKL", "STU",
-  "符号", "空格", "关闭",
+
+constexpr int kKeyW = 45;          // 4 列：(45+4)*4-4 = 192 宽
+constexpr int kKeyH = 36;          // 3 行：(36+4)*3-4 = 116 高
+constexpr int kGridX = 4;
+constexpr int kGridY = 68;
+constexpr int kColPitch = 49;
+constexpr int kRowPitch = 40;
+
+constexpr int kMenuKeyW = 62, kMenuKeyH = 34;
+constexpr int kMenuX = 4, kMenuY = 74;
+constexpr int kMenuColPitch = 66, kMenuRowPitch = 38;
+
+constexpr int kCandPerPage = 6;
+
+// 尺寸静态断言：网格键与菜单键必须满足 40x20 触控下限
+COMPONENT_ASSERT_TOUCHABLE(kKeyW, kKeyH);
+COMPONENT_ASSERT_TOUCHABLE(kMenuKeyW, kMenuKeyH);
+
+// 字母三组，每组 9 格；第三组最后一格为空格
+const char* const kLetterPanels[3][9] = {
+  {"a", "b", "c", "d", "e", "f", "g", "h", "i"},
+  {"j", "k", "l", "m", "n", "o", "p", "q", "r"},
+  {"s", "t", "u", "v", "w", "x", "y", "z", " "},
 };
-const char* kEditLabels[9] = {
+// 数字页左侧 3x3：1~9；右列顶为 0
+const char* const kNumKeys[9] = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
+// 符号页左侧 3x3；0 同样在右列顶
+const char* const kSymKeys[9] = {".", ",", "?", "!", ":", ";", "@", "_", "-"};
+
+// 字符种类菜单（3x3）
+const char* const kKindLabels[9] = {
+  "中文", "英文", "数字符号",
+  "abc", "jkl", "stu",
+  "空格", "关闭", "清空",
+};
+// 编辑菜单（3x3）
+const char* const kEditLabels[9] = {
   "OK", "退格", "换行",
   "DEL", "左移", "右移",
   "空格", "清空", "关闭",
 };
-
-const char* kindChars(uint8_t kind) {
-  switch (kind) {
-    case 0: return "abcdefghi";   // K_LOW1
-    case 1: return "jklmnopqr";   // K_LOW2
-    case 2: return "stuvwxyz";    // K_LOW3 (+DEL at 8)
-    case 3: return "ABCDEFGHI";
-    case 4: return "JKLMNOPQR";
-    case 5: return "STUVWXYZ";
-    case 7: return "123456789";
-    case 8: return "0.,?!:;@_";
-    default: return "123456789";
-  }
-}
 
 int nextCp(const char* s, int len, int pos) {
   if (pos >= len) return len;
@@ -53,6 +65,23 @@ int prevCp(const char* s, int pos) {
   while (p > 0 && (((unsigned char)s[p]) & 0xC0) == 0x80) p--;
   return p;
 }
+
+void drawMenu(Canvas& c, const char* const* labels, int focus) {
+  c.fillRect(0, 64, SCR_W, 128, 0);   // 清掉候选栏与网格区，保留文本框
+  for (int i = 0; i < 9; i++) {
+    int col = i % 3, row = i / 3;
+    int x = kMenuX + col * kMenuColPitch;
+    int y = kMenuY + row * kMenuRowPitch;
+    c.fillRoundRect(x, y, kMenuKeyW, kMenuKeyH, 6, 0);
+    c.drawRoundRect(x, y, kMenuKeyW, kMenuKeyH, 6, 1);
+    if (i == focus) {
+      c.drawRoundRect(x + 1, y + 1, kMenuKeyW - 2, kMenuKeyH - 2, 5, 1);
+      c.fillRoundRect(x + 2, y + 8, 3, kMenuKeyH - 16, 1, 1);
+    }
+    txtCenter(c, x + kMenuKeyW / 2, y + 22, labels[i], TF_SMALL);
+  }
+}
+
 }  // namespace
 
 void SoftKeyboard::open(const char* title, const char* initial, uint8_t maxLen, bool masked) {
@@ -62,6 +91,7 @@ void SoftKeyboard::open(const char* title, const char* initial, uint8_t maxLen, 
   _maxLen = maxLen;
   _kind = K_LOW1;
   _cn = false;
+  _upper = false;
   _menu = MN_NONE;
   _menuFocus = 0;
   _py[0] = 0;
@@ -127,7 +157,10 @@ bool SoftKeyboard::deleteForward() {
     updatePinyin();
     return true;
   }
-  if (_cur >= _len) return false;
+  if (_cur >= _len) {
+    // 光标在末尾时右边没有字符，回退为向左退格，避免点击 DEL 毫无反应
+    return backspace();
+  }
   int nx = nextCp(_buf, _len, _cur);
   int n = nx - _cur;
   memmove(_buf + _cur, _buf + nx, (size_t)(_len - nx));
@@ -153,7 +186,7 @@ void SoftKeyboard::normalizeCursor() {
   while (_cur > 0 && (((unsigned char)_buf[_cur]) & 0xC0) == 0x80) _cur--;
 }
 
-void SoftKeyboard::setKind(Kind k, bool cn) {
+void SoftKeyboard::setPanel(Kind k, bool cn) {
   _kind = k;
   _cn = cn;
   _py[0] = 0;
@@ -173,10 +206,16 @@ void SoftKeyboard::updatePinyin() {
   if (_candCount < 0) _candCount = 0;
 }
 
-int SoftKeyboard::moveCandidate(int d) {
+// 候选翻页（每页 6 个）；PWR 双击与候选栏左右滑动均走这里
+int SoftKeyboard::pageCandidate(int dir) {
   if (!candidateMode() || _candCount <= 0) return 0;
-  _candIdx = (_candIdx + d) % _candCount;
-  if (_candIdx < 0) _candIdx += _candCount;
+  int pages = (_candCount + kCandPerPage - 1) / kCandPerPage;
+  if (pages <= 1) return 0;
+  int page = _candIdx / kCandPerPage;
+  int next = (page + dir) % pages;
+  if (next < 0) next += pages;
+  if (next == page) return 0;
+  _candIdx = next * kCandPerPage;
   return 1;
 }
 
@@ -205,116 +244,134 @@ void SoftKeyboard::flushPinyinAsText() {
 
 // ------------------------- 命中测试 -------------------------
 int SoftKeyboard::gridIndexAt(int16_t x, int16_t y) const {
-  if (y < K_Y0 || y >= K_Y0 + 3 * K_CELL_H - K_G) return -1;
-  int col = (x - K_X0) / K_CELL_W;
-  int row = (y - K_Y0) / K_CELL_H;
-  if (col < 0 || col >= 3 || row < 0 || row >= 3) return -1;
-  int cx = K_X0 + col * K_CELL_W, cy = K_Y0 + row * K_CELL_H;
-  if (x >= cx + K_W || y >= cy + K_H) return -1;   // 点在缝隙里
-  return row * 3 + col;
+  if (x < kGridX || y < kGridY) return -1;
+  if (x >= kGridX + 4 * kColPitch - (kColPitch - kKeyW)) return -1;   // > 196
+  if (y >= kGridY + 3 * kRowPitch - (kRowPitch - kKeyH)) return -1;   // > 184
+  int col = (x - kGridX) / kColPitch;
+  int row = (y - kGridY) / kRowPitch;
+  if (col < 0 || col >= 4 || row < 0 || row >= 3) return -1;
+  int cx = kGridX + col * kColPitch;
+  int cy = kGridY + row * kRowPitch;
+  if (x >= cx + kKeyW || y >= cy + kKeyH) return -1;   // 点在缝隙里
+  return row * 4 + col;
 }
 
 int SoftKeyboard::menuIndexAt(int16_t x, int16_t y) const {
-  if (_menu == MN_KIND) {
-    // 3x4: y=64.. rows 32 apart, button 62x28
-    if (y < 64 || y >= 64 + 4 * 32 - 4) return -1;
-    int col = (x - 4) / 66;
-    int row = (y - 64) / 32;
-    if (col < 0 || col >= 3 || row < 0 || row >= 4) return -1;
-    int cx = 4 + col * 66, cy = 64 + row * 32;
-    if (x >= cx + 62 || y >= cy + 28) return -1;
-    return row * 3 + col;
-  }
-  if (_menu == MN_EDIT) {
-    if (y < 74 || y >= 74 + 3 * 38 - 4) return -1;
-    int col = (x - 4) / 66;
-    int row = (y - 74) / 38;
-    if (col < 0 || col >= 3 || row < 0 || row >= 3) return -1;
-    int cx = 4 + col * 66, cy = 74 + row * 38;
-    if (x >= cx + 62 || y >= cy + 34) return -1;
-    return row * 3 + col;
-  }
-  return -1;
+  if (_menu == MN_NONE) return -1;
+  // 3x3 菜单：y=74..184，含缝隙容错
+  if (y < 70 || y >= 188) return -1;
+  int col = (x < kMenuX) ? 0 : (int)((x - kMenuX) / kMenuColPitch);
+  int row = (y < kMenuY) ? 0 : (int)((y - kMenuY) / kMenuRowPitch);
+  if (col > 2) col = 2;
+  if (row > 2) row = 2;
+  return row * 3 + col;
 }
 
 int SoftKeyboard::candIndexAt(int16_t x, int16_t y) const {
   if (!candidateMode() || _candCount <= 0) return -1;
   if (y < 42 || y > 63) return -1;
   int slot = (x - 4) / 32;
-  if (slot < 0 || slot >= 6) return -1;
-  int page = (_candIdx / 6) * 6;
+  if (slot < 0) slot = 0;
+  if (slot > 5) slot = 5;
+  int page = (_candIdx / kCandPerPage) * kCandPerPage;
   int ci = page + slot;
   if (ci >= _candCount) return -1;
   return ci;
 }
 
-bool SoftKeyboard::tapGrid(int idx) {
-  if (idx < 0 || idx >= 9) return false;
-  const char* set = kindChars((uint8_t)_kind);
-  bool isDel = ((_kind == K_LOW3 || _kind == K_UP3) && idx == 8);
-  if (isDel) return backspace();
-  char ch = set[idx];
-  if (!ch) return false;
-  if (_cn && _kind <= K_LOW3) {
+int SoftKeyboard::activeKindMenuItem() const {
+  switch (_kind) {
+    case K_LOW1: return 3;
+    case K_LOW2: return 4;
+    case K_LOW3: return 5;
+    case K_NUM:
+    case K_SYM:  return 2;
+  }
+  return 3;
+}
+
+// 左侧 3x3 内容键：contentIdx = row*3 + col
+bool SoftKeyboard::tapGrid(int contentIdx) {
+  if (contentIdx < 0 || contentIdx >= 9) return false;
+  if (_kind == K_NUM) {
+    return insertBytes(kNumKeys[contentIdx], 1);
+  }
+  if (_kind == K_SYM) {
+    return insertBytes(kSymKeys[contentIdx], 1);
+  }
+  const char* key = kLetterPanels[(int)_kind][contentIdx];
+  char ch = key[0];
+  if (ch == ' ') {
+    // 空格：拼音候选中 = 选当前候选上屏；否则插入空格
+    if (candidateMode()) return commitCandidate() != 0;
+    return insertBytes(" ", 1);
+  }
+  if (_cn && !_upper) {
     size_t l = strlen(_py);
-    if (l < 14) {
-      _py[l] = (char)(ch >= 'A' && ch <= 'Z' ? ch - 'A' + 'a' : ch);
+    if (l < sizeof(_py) - 2) {
+      _py[l] = ch;
       _py[l + 1] = 0;
       updatePinyin();
     }
     return true;
   }
-  char s[2] = {ch, 0};
-  return insertBytes(s, 1);
+  char out[2] = {(char)(_upper ? toupper((unsigned char)ch) : ch), 0};
+  return insertBytes(out, 1);
 }
 
 void SoftKeyboard::doKindMenuAction(int idx) {
   switch (idx) {
-    case 0: setKind(_cn ? _kind : K_LOW1, true); break;            // 中文
-    case 1: setKind(K_LOW1, false); break;                         // 英文
-    case 2: setKind(K_NUM, false); _menu = MN_NONE; break;         // 123
-    case 3: setKind(K_LOW1, _cn); _menu = MN_NONE; break;          // abc
-    case 4: setKind(K_LOW2, _cn); _menu = MN_NONE; break;          // jkl
-    case 5: setKind(K_LOW3, _cn); _menu = MN_NONE; break;          // stu
-    case 6: setKind(K_UP1, false); _menu = MN_NONE; break;
-    case 7: setKind(K_UP2, false); _menu = MN_NONE; break;
-    case 8: setKind(K_UP3, false); _menu = MN_NONE; break;
-    case 9: setKind(K_SYM, false); _menu = MN_NONE; break;         // 符号
-    case 10: insertBytes(" ", 1); _menu = MN_NONE; break;          // 空格
-    case 11: _menu = MN_NONE; break;                               // 关闭
+    case 0:   // 中文
+      if (_cn) { _menu = MN_NONE; break; }
+      if (_py[0]) flushPinyinAsText();
+      _cn = true;
+      _upper = false;
+      if (_kind > K_LOW3) _kind = K_LOW1;
+      _menuFocus = 0;
+      return;   // 保留菜单，方便接着选 abc/jkl/stu
+    case 1:   // 英文
+      if (_cn && _py[0]) flushPinyinAsText();
+      _cn = false;
+      _upper = false;
+      if (_kind > K_LOW3) _kind = K_LOW1;
+      _menuFocus = 1;
+      return;   // 保留菜单，方便接着选分组
+    case 2:   // 数字符号（默认数字页，网格左右滑动切符号页）
+      if (_py[0]) flushPinyinAsText();
+      _upper = false;
+      setPanel(K_NUM, false);
+      break;
+    case 3: _kind = K_LOW1; _menu = MN_NONE; break;
+    case 4: _kind = K_LOW2; _menu = MN_NONE; break;
+    case 5: _kind = K_LOW3; _menu = MN_NONE; break;
+    case 6: insertBytes(" ", 1); _menu = MN_NONE; break;
+    case 7: _menu = MN_NONE; break;
+    case 8:
+      _len = 0; _cur = 0; _buf[0] = 0;
+      _py[0] = 0; _candIdx = 0; _candCount = 0; _candGrp = 0xFFFF;
+      _menu = MN_NONE;
+      break;
   }
-  // 中文/英文切换后保留菜单以便继续选分组；其他动作关闭菜单
 }
 
 void SoftKeyboard::doEditAction(int idx) {
+  _menuFocus = idx;
   switch (idx) {
-    case 0: break;                     // OK 由 handleEvent 直接返回 2
-    case 1: backspace(); break;
-    case 2: insertBytes("\n", 1); break;
-    case 3: deleteForward(); break;
-    case 4: moveCursor(-1); break;
-    case 5: moveCursor(1); break;
-    case 6: insertBytes(" ", 1); break;
-    case 7:
+    case EA_OK: break;                 // OK 由 handleEvent 直接返回 2
+    case EA_BACKSPACE: backspace(); break;
+    case EA_ENTER: insertBytes("\n", 1); _menu = MN_NONE; break;
+    case EA_DELETE: deleteForward(); break;
+    case EA_LEFT: moveCursor(-1); break;
+    case EA_RIGHT: moveCursor(1); break;
+    case EA_SPACE: insertBytes(" ", 1); _menu = MN_NONE; break;
+    case EA_CLEAR:
       _len = 0; _cur = 0; _buf[0] = 0;
       _py[0] = 0; _candCount = 0; _candGrp = 0xFFFF; _candIdx = 0;
+      _menu = MN_NONE;
       break;
-    case 8: _menu = MN_NONE; break;
+    case EA_CLOSE: _menu = MN_NONE; break;
+    default: break;
   }
-}
-
-bool SoftKeyboard::tapMenu(int idx) {
-  if (_menu == MN_KIND) {
-    if (idx >= 0 && idx < 12) { doKindMenuAction(idx); return true; }
-    return false;
-  }
-  return false;
-}
-
-bool SoftKeyboard::tapEdit(int idx) {
-  if (idx < 0 || idx >= 9) return false;
-  doEditAction(idx);
-  return true;
 }
 
 bool SoftKeyboard::tapCandidate(int idx) {
@@ -333,37 +390,38 @@ int SoftKeyboard::handleEvent(const Event& e) {
       close();
       return -1;
 
-    case Event::KEY:   // BOOT 单击
-      if (_cn) { /* 中文模式下可快速开关菜单 */ }
-      if (_menu == MN_KIND) { _menu = MN_NONE; return 1; }
-      if (_menu == MN_EDIT) { _menu = MN_NONE; return 1; }
+    case Event::KEY:   // BOOT 单击：打开/关闭字符种类菜单
+      if (_menu != MN_NONE) { _menu = MN_NONE; return 1; }
       _menu = MN_KIND;
-      // 打开时焦点落在当前语言/分组附近
-      _menuFocus = _cn ? 0 : 1;
+      _menuFocus = activeKindMenuItem();
       return 1;
 
-    case Event::KEY2:  // PWR 单击 -> 编辑菜单 / 菜单内下一项
+    case Event::KEY2:  // PWR 单击：编辑菜单 / 菜单内下一项
       if (_menu != MN_NONE) {
-        _menuFocus = (_menuFocus + 1) % (_menu == MN_KIND ? 12 : 9);
+        _menuFocus = (_menuFocus + 1) % 9;
         return 1;
       }
       _menu = MN_EDIT;
       _menuFocus = 0;
       return 1;
 
-    case Event::CONFIRM:  // PWR 双击：候选滚动 / 菜单确认
+    case Event::CONFIRM:  // PWR 双击：候选翻页 / 菜单确认
       if (_menu == MN_EDIT) {
-        if (_menuFocus == EA_OK) { _menu = MN_NONE; return 2; }
-        doEditAction(_menuFocus);
+        int act = _menuFocus;
+        if (act == EA_OK) {
+          if (candidateMode()) commitCandidate();
+          else if (_py[0]) flushPinyinAsText();
+          _menu = MN_NONE;
+          return 2;
+        }
+        doEditAction(act);
         return 1;
       }
       if (_menu == MN_KIND) {
-        if (_menuFocus >= 0 && _menuFocus < 12) doKindMenuAction(_menuFocus);
+        if (_menuFocus >= 0 && _menuFocus < 9) doKindMenuAction(_menuFocus);
         return 1;
       }
-      if (candidateMode()) {
-        return moveCandidate(1) ? 1 : 0;
-      }
+      if (candidateMode()) return pageCandidate(1) ? 1 : 0;
       return 0;
 
     case Event::KEY_LONG:  // BOOT 长按：提交
@@ -375,30 +433,78 @@ int SoftKeyboard::handleEvent(const Event& e) {
     case Event::TAP: {
       if (_menu == MN_KIND) {
         int i = menuIndexAt(e.x, e.y);
-        if (i >= 0) { doKindMenuAction(i); return 1; }
-        return 0;
+        if (i >= 0) doKindMenuAction(i);
+        else _menu = MN_NONE;
+        return 1;
       }
       if (_menu == MN_EDIT) {
         int i = menuIndexAt(e.x, e.y);
-        if (i < 0) return 0;
-        if (i == EA_OK) { _menu = MN_NONE; return 2; }
+        if (i < 0) { _menu = MN_NONE; return 1; }
+        if (i == EA_OK) {
+          if (candidateMode()) commitCandidate();
+          else if (_py[0]) flushPinyinAsText();
+          _menu = MN_NONE;
+          return 2;
+        }
         doEditAction(i);
         return 1;
       }
       int ci = candIndexAt(e.x, e.y);
       if (ci >= 0) return tapCandidate(ci) ? 1 : 0;
-      int gi = gridIndexAt(e.x, e.y);
-      if (gi >= 0) return tapGrid(gi) ? 1 : 0;
-      return 0;
+      int cell = gridIndexAt(e.x, e.y);
+      if (cell < 0) return 0;
+      int col = cell % 4;
+      int row = cell / 4;
+      if (col == 3) {
+        if (row == 1) {                      // OK
+          if (candidateMode()) commitCandidate();
+          else if (_py[0]) flushPinyinAsText();
+          return 2;
+        }
+        if (row == 2) {                      // 删除
+          return backspace() ? 1 : 0;
+        }
+        if (_kind == K_NUM || _kind == K_SYM) {
+          return insertBytes("0", 1) ? 1 : 0;   // 数字/符号页右列顶 = 0
+        }
+        // 字母页右列顶 = 大小写切换
+        if (_upper) {
+          _upper = false;
+          return 1;
+        }
+        if (_cn && _py[0]) flushPinyinAsText();
+        _upper = true;
+        return 1;
+      }
+      return tapGrid(row * 3 + col) ? 1 : 0;
     }
 
     case Event::SWIPE: {
       if (_menu != MN_NONE) return 0;
-      if (candidateMode() && abs(e.dx) >= abs(e.dy)) {
-        return moveCandidate(e.dx < 0 ? 1 : -1) ? 1 : 0;
+      if (abs(e.dx) < abs(e.dy)) return 0;
+      int dir = (e.dx < 0) ? 1 : -1;   // 左滑下一组，右滑上一组
+      if (e.y < 42) {
+        return moveCursor(e.dx > 0 ? 1 : -1) ? 1 : 0;
       }
-      if (abs(e.dx) >= abs(e.dy)) return moveCursor(e.dx < 0 ? 1 : -1) ? 1 : 0;
-      return 0;
+      if (e.y < kGridY) {
+        // 候选栏：左右滑翻页候选
+        if (candidateMode()) return pageCandidate(dir) ? 1 : 0;
+        return 0;
+      }
+      if (_cn) {
+        // 中文模式：只在三组字母间切换，保留拼音缓冲
+        int cur = (_kind <= K_LOW3) ? (int)_kind : 0;
+        _kind = (Kind)((cur + dir + 3) % 3);
+      } else {
+        // 非中文：字母三组 + 数字页 + 符号页 循环
+        static const Kind order[5] = {K_LOW1, K_LOW2, K_LOW3, K_NUM, K_SYM};
+        int cur = 0;
+        for (int i = 0; i < 5; i++) {
+          if (order[i] == _kind) { cur = i; break; }
+        }
+        _kind = order[(cur + dir + 5) % 5];
+      }
+      return 1;
     }
 
     default:
@@ -456,8 +562,8 @@ void SoftKeyboard::drawCandidates(Canvas& c) const {
     txtDraw(c, 5, 57, txtEllipsize(c, msg, 190, TF_SMALL).c_str(), TF_SMALL);
     return;
   }
-  int page = (_candIdx / 6) * 6;
-  for (int i = 0; i < 6; i++) {
+  int page = (_candIdx / kCandPerPage) * kCandPerPage;
+  for (int i = 0; i < kCandPerPage; i++) {
     int ci = page + i;
     if (ci >= _candCount) break;
     char utf[5] = {0};
@@ -472,52 +578,46 @@ void SoftKeyboard::drawCandidates(Canvas& c) const {
 }
 
 void SoftKeyboard::drawGrid(Canvas& c) const {
-  const char* set = kindChars((uint8_t)_kind);
-  for (int i = 0; i < 9; i++) {
-    int col = i % 3, row = i / 3;
-    int x = K_X0 + col * K_CELL_W;
-    int y = K_Y0 + row * K_CELL_H;
-    c.fillRoundRect(x, y, K_W, K_H, 6, 0);
-    c.drawRoundRect(x, y, K_W, K_H, 6, 1);
-    bool isDel = ((_kind == K_LOW3 || _kind == K_UP3) && i == 8);
-    if (isDel) {
-      txtCenter(c, x + K_W / 2, y + 23, "删", TF_BODY);
-    } else {
-      char s[2] = {set[i], 0};
-      txtCenter(c, x + K_W / 2, y + 24, s, TF_BODY);
-    }
-  }
-}
+  for (int row = 0; row < 3; row++) {
+    int y = kGridY + row * kRowPitch;
+    for (int col = 0; col < 4; col++) {
+      int x = kGridX + col * kColPitch;
+      c.fillRoundRect(x, y, kKeyW, kKeyH, 6, 0);
+      c.drawRoundRect(x, y, kKeyW, kKeyH, 6, 1);
 
-void SoftKeyboard::drawKindMenu(Canvas& c) const {
-  c.fillRect(0, 64, SCR_W, 126, 0);
-  for (int i = 0; i < 12; i++) {
-    int col = i % 3, row = i / 3;
-    int x = 4 + col * 66, y = 64 + row * 32;
-    bool foc = (i == _menuFocus);
-    c.fillRoundRect(x, y, 62, 28, 5, 0);
-    c.drawRoundRect(x, y, 62, 28, 5, 1);
-    if (foc) {
-      c.drawRoundRect(x + 1, y + 1, 60, 26, 4, 1);
-      c.fillRoundRect(x + 2, y + 7, 3, 14, 1, 1);
-    }
-    txtCenter(c, x + 31, y + 19, kMenuLabels[i], TF_SMALL);
-  }
-}
+      char label[8] = {0};
+      bool small = false;
+      if (col < 3) {
+        int idx = row * 3 + col;
+        if (_kind == K_NUM) {
+          snprintf(label, sizeof(label), "%s", kNumKeys[idx]);
+        } else if (_kind == K_SYM) {
+          snprintf(label, sizeof(label), "%s", kSymKeys[idx]);
+        } else {
+          const char* key = kLetterPanels[(int)_kind][idx];
+          if (key[0] == ' ') {
+            snprintf(label, sizeof(label), "空格");
+            small = true;
+          } else {
+            label[0] = (char)(_upper ? toupper((unsigned char)key[0]) : key[0]);
+            label[1] = 0;
+          }
+        }
+      } else {
+        small = true;
+        if (row == 0) {
+          if (_kind == K_NUM || _kind == K_SYM) snprintf(label, sizeof(label), "0");
+          else snprintf(label, sizeof(label), "%s", _upper ? "小写" : "大写");
+        } else if (row == 1) {
+          snprintf(label, sizeof(label), "OK");
+        } else {
+          snprintf(label, sizeof(label), "删");
+        }
+      }
 
-void SoftKeyboard::drawEditMenu(Canvas& c) const {
-  c.fillRect(0, 66, SCR_W, 124, 0);
-  for (int i = 0; i < 9; i++) {
-    int col = i % 3, row = i / 3;
-    int x = 4 + col * 66, y = 74 + row * 38;
-    bool foc = (i == _menuFocus);
-    c.fillRoundRect(x, y, 62, 34, 6, 0);
-    c.drawRoundRect(x, y, 62, 34, 6, 1);
-    if (foc) {
-      c.drawRoundRect(x + 1, y + 1, 60, 32, 5, 1);
-      c.fillRoundRect(x + 2, y + 8, 3, 18, 1, 1);
+      int ty = y + (small ? 23 : 24);
+      txtCenter(c, x + kKeyW / 2, ty, label, small ? TF_SMALL : TF_BODY);
     }
-    txtCenter(c, x + 31, y + 22, kEditLabels[i], TF_SMALL);
   }
 }
 
@@ -531,19 +631,30 @@ void SoftKeyboard::draw(Canvas& c) const {
   c.fillScreen(0);
   drawTextBox(c);
   if (_menu == MN_NONE) {
-    drawCandidates(c);
+    if (candidateMode()) drawCandidates(c);
     drawGrid(c);
+    if (candidateMode()) {
+      int pages = (_candCount + kCandPerPage - 1) / kCandPerPage;
+      if (_candCount <= 0) {
+        drawTips(c, "无此拼音 退格重输");
+      } else if (pages > 1) {
+        int page = _candIdx / kCandPerPage + 1;
+        char b[40];
+        snprintf(b, sizeof(b), "%d/%d页 点候选上屏 PWR翻页", page, pages);
+        drawTips(c, b);
+      } else {
+        drawTips(c, "点候选上屏 PWR编辑");
+      }
+    } else if (_kind == K_NUM || _kind == K_SYM) {
+      drawTips(c, "左右滑切数字/符号 PWR编辑");
+    } else {
+      drawTips(c, "BOOT菜单 PWR编辑 长按提交");
+    }
   } else if (_menu == MN_KIND) {
-    drawKindMenu(c);
+    drawMenu(c, kKindLabels, _menuFocus);
+    drawTips(c, "PWR切换 双击执行");
   } else {
-    drawEditMenu(c);
-  }
-  if (_menu == MN_NONE) {
-    if (_cn && _py[0]) drawTips(c, "点候选上屏  PWR双击切换");
-    else                 drawTips(c, "BOOT菜单  PWR编辑  长BOOT确定");
-  } else if (_menu == MN_KIND) {
-    drawTips(c, "点选分组  PWR双击确认");
-  } else {
-    drawTips(c, "PWR下一项  PWR双击确认");
+    drawMenu(c, kEditLabels, _menuFocus);
+    drawTips(c, "PWR切换 双击执行");
   }
 }

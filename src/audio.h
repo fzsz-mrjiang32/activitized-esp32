@@ -28,3 +28,15 @@ void     musicStop();
 void     musicSetVolume(uint8_t vol);   // 0..100
 uint8_t  musicGetVolume();
 void     musicGetInfo(MusicInfo& out);
+
+enum MusicDlState : uint8_t { DL_IDLE = 0, DL_RUNNING, DL_DONE, DL_ERROR };
+
+struct MusicDlInfo {
+  uint8_t  state = DL_IDLE;
+  uint32_t bytes = 0;
+  uint32_t total = 0;
+  char     path[160] = {0};
+};
+
+bool     musicDownload(const char* url, const char* destPath);
+void     musicGetDownloadInfo(MusicDlInfo& out);

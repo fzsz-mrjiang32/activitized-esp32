@@ -32,6 +32,10 @@ static volatile uint32_t s_elapsedMs = 0, s_totalMs = 0;
 static char s_path[160] = {0};
 static char s_title[96] = {0};
 
+static volatile uint8_t  s_dlState = DL_IDLE;
+static volatile uint32_t s_dlBytes = 0, s_dlTotal = 0;
+static char s_dlPath[160] = {0};
+
 enum { CMD_PLAY = 1, CMD_TOGGLE = 2, CMD_STOP = 3 };
 struct Cmd {
   uint8_t type;
@@ -179,6 +183,7 @@ struct AudioSrc {
   bool opened = false;
   File file;
   WiFiClientSecure secure;
+  WiFiClient plain;
   HTTPClient http;
   NetworkClient* stream = nullptr;
   uint32_t total = 0;
@@ -188,21 +193,27 @@ struct AudioSrc {
   int pendingPos = 0;
 
   static bool isHttps(const String& u) { return u.startsWith("https://"); }
+  static bool isHttpOrHttps(const String& u) {
+    return u.startsWith("https://") || u.startsWith("http://");
+  }
 
   static String resolveLocation(const String& base, const String& loc) {
-    if (loc.startsWith("https://")) return loc;
-    if (loc.startsWith("http://")) return String();
-    if (loc.startsWith("//")) return String("https:") + loc;
+    if (loc.startsWith("https://") || loc.startsWith("http://")) return loc;
+    if (loc.startsWith("//")) {
+      return (isHttps(base) ? String("https:") : String("http:")) + loc;
+    }
     if (loc.startsWith("/")) {
-      int slash = base.indexOf('/', 8);
+      int schemeEnd = base.indexOf("://");
+      int slash = schemeEnd >= 0 ? base.indexOf('/', schemeEnd + 3) : -1;
       String origin = slash > 0 ? base.substring(0, slash) : base;
       return origin + loc;
     }
+    int schemeEnd = base.indexOf("://");
     int slash = base.lastIndexOf('/');
-    return (slash > 8 ? base.substring(0, slash + 1) : base + "/") + loc;
+    return (schemeEnd >= 0 && slash > schemeEnd + 2 ? base.substring(0, slash + 1) : base + "/") + loc;
   }
 
-  bool open(const char* path, bool url) {
+  bool open(const char* path, bool url, bool skipId3 = true) {
     isUrl = url;
     eof = false;
     opened = false;
@@ -216,7 +227,7 @@ struct AudioSrc {
       total = (uint32_t)file.size();
       if (total < 16) { file.close(); return false; }
       uint8_t hdr[10];
-      if (file.read(hdr, 10) == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
+      if (skipId3 && file.read(hdr, 10) == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3') {
         uint32_t tagSize = ((uint32_t)(hdr[6] & 0x7F) << 21) |
                            ((uint32_t)(hdr[7] & 0x7F) << 14) |
                            ((uint32_t)(hdr[8] & 0x7F) << 7) |
@@ -233,21 +244,31 @@ struct AudioSrc {
     }
 
     String cur(path);
-    if (!isHttps(cur)) {
-      Serial.printf("[music] refuse non-HTTPS stream: %s\n", cur.c_str());
+    if (!isHttpOrHttps(cur)) {
+      Serial.printf("[music] invalid stream url: %s\n", cur.c_str());
       return false;
     }
     if (WiFi.status() != WL_CONNECTED) return false;
 
-    // 手动跟随重定向，只允许 https，最多 3 跳
+    // 手动跟随重定向（音频 CDN 可能为 http://），最多 4 跳
     int code = 0;
+    const char* collectKeys[] = {"Location", "Content-Type"};
     for (int hop = 0; hop < 4; hop++) {
-      secure.setInsecure();
-      secure.setTimeout(6000);
+      bool useTls = isHttps(cur);
       http.setTimeout(8000);
       http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
       http.setReuse(false);
-      if (!http.begin(secure, cur)) return false;
+      bool begun = false;
+      if (useTls) {
+        secure.setInsecure();
+        secure.setTimeout(6000);
+        begun = http.begin(secure, cur);
+      } else {
+        plain.setTimeout(6000);
+        begun = http.begin(plain, cur);
+      }
+      if (!begun) return false;
+      http.collectHeaders(collectKeys, 2);
       http.addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)");
       http.addHeader("Referer", "https://music.163.com/");
       http.addHeader("Accept", "*/*");
@@ -258,9 +279,10 @@ struct AudioSrc {
         String loc = http.header("Location");
         http.end();
         secure.stop();
+        plain.stop();
         String next = resolveLocation(cur, loc);
-        if (next.length() == 0 || !isHttps(next)) {
-          Serial.printf("[music] refuse non-HTTPS redirect: %s\n", loc.c_str());
+        if (next.length() == 0 || !isHttpOrHttps(next)) {
+          Serial.printf("[music] bad redirect: %s\n", loc.c_str());
           return false;
         }
         cur = next;
@@ -272,6 +294,7 @@ struct AudioSrc {
       Serial.printf("[music] stream http %d: %s\n", code, cur.c_str());
       http.end();
       secure.stop();
+      plain.stop();
       return false;
     }
     String ct = http.header("Content-Type");
@@ -279,14 +302,19 @@ struct AudioSrc {
     if (ct.length() && ct.indexOf("audio") < 0 && ct.indexOf("octet-stream") < 0 &&
         ct.indexOf("mpeg") < 0) {
       Serial.printf("[music] not audio: %s\n", ct.c_str());
-      http.end(); secure.stop();
+      http.end(); secure.stop(); plain.stop();
       return false;
     }
     int sz = http.getSize();
-    if (sz > 0 && sz < 4096) { http.end(); secure.stop(); return false; }
+    if (sz > 0 && sz < 4096) { http.end(); secure.stop(); plain.stop(); return false; }
     total = sz > 0 ? (uint32_t)sz : 0;
     stream = http.getStreamPtr();
-    if (!stream) { http.end(); secure.stop(); return false; }
+    if (!stream) { http.end(); secure.stop(); plain.stop(); return false; }
+
+    if (!skipId3) {
+      opened = true;
+      return true;
+    }
 
     // 跳过 ID3v2（若前 10 字节不是 ID3，则放回 pending 缓冲）
     uint8_t hdr[10];
@@ -373,6 +401,7 @@ struct AudioSrc {
     if (isUrl) {
       http.end();
       secure.stop();
+      plain.stop();
       stream = nullptr;
     } else {
       file.close();
@@ -403,6 +432,9 @@ static void audioTask(void*) {
     vTaskDelete(nullptr);
     return;
   }
+  // 关键修复：allocLarge 不会清零，未初始化的 PSRAM 数据直接写进 I2S 会在暂停时
+  // 变成满幅随机噪声（啸叫）。暂停期间写入的静音缓冲必须先清零。
+  memset(zero, 0, 2048);
 
   while (true) {
     Cmd c;
@@ -705,4 +737,86 @@ void musicGetInfo(MusicInfo& out) {
   out.path[sizeof(out.path) - 1] = 0;
   strncpy(out.title, s_title, sizeof(out.title) - 1);
   out.title[sizeof(out.title) - 1] = 0;
+}
+
+struct DlArgs {
+  char url[160];
+  char dest[160];
+};
+
+static void dlTask(void* arg) {
+  DlArgs* a = (DlArgs*)arg;
+  AudioSrc* src = new AudioSrc();
+  uint8_t* buf = (uint8_t*)malloc(2048);
+  bool ok = false;
+
+  if (src && buf && src->open(a->url, true, false)) {
+    s_dlTotal = src->total;
+    SD_MMC.mkdir("/music");
+    String tmpPath = String("/music/.tmp_dl.mp3");
+    SD_MMC.remove(tmpPath);
+    File f = SD_MMC.open(tmpPath, FILE_WRITE);
+    if (f) {
+      uint32_t written = 0;
+      uint32_t emptySince = 0;
+      while (true) {
+        int n = src->read(buf, 2048);
+        if (n > 0) {
+          emptySince = 0;
+          if (f.write(buf, (size_t)n) != (size_t)n) { ok = false; break; }
+          written += (uint32_t)n;
+          s_dlBytes = written;
+        } else if (n < 0) {
+          ok = (written >= 4096) && (src->total == 0 || written >= src->total);
+          break;
+        } else {
+          if (!emptySince) emptySince = millis();
+          if (millis() - emptySince > 8000) break;
+          vTaskDelay(pdMS_TO_TICKS(5));
+        }
+      }
+      f.close();
+      if (ok) {
+        SD_MMC.remove(a->dest);
+        ok = SD_MMC.rename(tmpPath, a->dest);
+      }
+      if (!ok) SD_MMC.remove(tmpPath);
+    }
+    src->close();
+  }
+
+  delete src;
+  free(buf);
+  free(a);
+  s_dlState = ok ? DL_DONE : DL_ERROR;
+  vTaskDelete(nullptr);
+}
+
+bool musicDownload(const char* url, const char* destPath) {
+  if (!url || !destPath || s_dlState == DL_RUNNING) return false;
+  DlArgs* a = (DlArgs*)calloc(1, sizeof(DlArgs));
+  if (!a) return false;
+  strncpy(a->url, url, sizeof(a->url) - 1);
+  strncpy(a->dest, destPath, sizeof(a->dest) - 1);
+
+  s_dlState = DL_RUNNING;
+  s_dlBytes = 0;
+  s_dlTotal = 0;
+  strncpy(s_dlPath, destPath, sizeof(s_dlPath) - 1);
+  s_dlPath[sizeof(s_dlPath) - 1] = 0;
+
+  if (xTaskCreatePinnedToCore(dlTask, "music_dl", 16 * 1024, a, 1, nullptr, 0) != pdPASS) {
+    free(a);
+    s_dlState = DL_ERROR;
+    return false;
+  }
+  return true;
+}
+
+void musicGetDownloadInfo(MusicDlInfo& out) {
+  out.state = s_dlState;
+  out.bytes = s_dlBytes;
+  out.total = s_dlTotal;
+  strncpy(out.path, s_dlPath, sizeof(out.path) - 1);
+  out.path[sizeof(out.path) - 1] = 0;
 }

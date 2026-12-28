@@ -35,6 +35,7 @@ const char* appDisplayName(const char* key) {
     {"github",    "GitHub"},
     {"mail",      "邮件"},
     {"ble",       "蓝牙"},
+    {"ssh",       "SSH"},
   };
   for (const auto& p : kMap) if (strcmp(p.k, key) == 0) return p.v;
   return key;

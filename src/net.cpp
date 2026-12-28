@@ -17,6 +17,7 @@ static bool    s_autoSyncStarted = false;
 static uint32_t s_autoSyncStart = 0;
 static bool    s_synced = false;
 static volatile bool s_ntpFlag = false;
+static volatile bool s_scanning = false;
 
 static void onNtpSync(struct timeval*) {
   s_ntpFlag = true;
@@ -91,7 +92,39 @@ void netForget() {
 }
 
 int netScan(NetScanItem* out, int max) {
-  int n = WiFi.scanNetworks(false, true);   // 同步扫描，含隐藏
+  if (!out || max <= 0) return 0;
+  s_scanning = true;
+
+  // 1) 扫描前必须处于 STA 模式，否则 esp_wifi_scan_start 直接失败
+  if (WiFi.getMode() != WIFI_MODE_STA) {
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    delay(80);
+  }
+  // 2) 正在连接/重连时扫描会返回 -2(WIFI_SCAN_FAILED)：先放弃本次连接尝试；
+  //    已连接时不断开，保持联网。disconnect(false,false) 不关射频、不擦 NVS。
+  if (s_connecting) {
+    s_connecting = false;
+    s_connectResult = -1;
+  }
+  if (WiFi.status() != WL_CONNECTED) {
+    WiFi.disconnect(false, false);
+    delay(120);
+  }
+
+  int n = -1;
+  for (int attempt = 0; attempt < 3; attempt++) {
+    WiFi.scanDelete();
+    n = WiFi.scanNetworks(false, true, false, 200);
+    if (n >= 0) break;
+    Serial.printf("[wifi] scan attempt %d failed: %d\n", attempt + 1, (int)n);
+    // 复位 STA 状态后重试
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect(false, false);
+    delay(250);
+  }
+  Serial.printf("[wifi] scan done n=%d status=%d\n", (int)n, (int)WiFi.status());
+
   int cnt = 0;
   for (int i = 0; i < n && cnt < max; i++) {
     String ssid = WiFi.SSID(i);
@@ -110,6 +143,8 @@ int netScan(NetScanItem* out, int max) {
     cnt++;
   }
   WiFi.scanDelete();
+  s_scanning = false;
+  // 扫描结束后不在这里 begin，交由 netLoop 定时自动重连，避免打断用户操作
   return cnt;
 }
 
@@ -168,7 +203,7 @@ void netLoop() {
   } else {
     s_autoSyncStarted = false;
     // 有保存的凭据时自动重连（15s 一次），但不要干扰主动连接
-    if (s_haveSaved && !s_connecting && now - s_retryMs > 15000) {
+    if (s_haveSaved && !s_connecting && !s_scanning && now - s_retryMs > 15000) {
       s_retryMs = now;
       WiFi.begin(s_ssid.c_str(), s_pass.c_str());
     }
