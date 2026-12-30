@@ -1,0 +1,12 @@
+# ESP32-S3 8MB Flash 双 OTA 分区表
+# 偏移与 Arduino 框架固定烧录点严格对齐：
+#   bootloader -> 0x0, partitions.bin -> 0x8000, boot_app0.bin -> 0xe000, firmware -> 0x10000
+# 因此 `pio run -t upload` 一条命令即可烧全，无需手动烧分区表。
+# 支持通过 SD 卡 /.act.data/update/firmware.bin 免插线升级内置 App（见 src/ota.cpp）
+# Name,     Type, SubType, Offset,   Size,    Flags
+nvs,        data, nvs,     0x9000,   0x5000,
+otadata,    data, ota,     0xe000,   0x2000,
+ota_0,      app,  ota_0,   0x10000,  0x330000,
+ota_1,      app,  ota_1,   0x340000, 0x330000,
+spiffs,     data, spiffs,  0x670000, 0x180000,
+coredump,   data, coredump,0x7F0000, 0x10000,
