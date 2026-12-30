@@ -78,12 +78,10 @@ static void swDraw(void* p, Canvas& c) {
   txtCenter(c, SCR_W / 2, 86, buf, TF_HUGE);
 
   // 两个描边按钮（避免大面积黑色填充造成残影）
-  c.drawRoundRect(12, 106, 84, 38, 8, 1);
+  c.drawRoundRect(12, 106, 84, 38, UI_RADIUS, 1);
   txtCenter(c, 54, 130, s->running ? "暂停" : "开始", TF_MID);
-  c.drawRoundRect(104, 106, 84, 38, 8, 1);
+  c.drawRoundRect(104, 106, 84, 38, UI_RADIUS, 1);
   txtCenter(c, 146, 130, "重置", TF_BODY);
-
-  txtCenter(c, SCR_W / 2, 170, "BOOT 开始/暂停  2xBOOT 返回", TF_SMALL);
 }
 
 static void* swCreate() { return new SwState(); }
@@ -152,27 +150,21 @@ static void battDraw(void* p, Canvas& c) {
 
   // 大电池
   int x = 30, y = 98, w = 130, h = 38;
-  c.drawRoundRect(x, y, w, h, 5, 1);
+  c.drawRoundRect(x, y, w, h, UI_RADIUS, 1);
   c.fillRoundRect(x + 2, y + 2, w - 4, h - 4, 3, 0);
-  c.drawRoundRect(x + 2, y + 2, w - 4, h - 4, 3, 1);
+  c.drawRoundRect(x + 2, y + 2, w - 4, h - 4, UI_RADIUS, 1);
   c.fillRect(x + w, y + 11, 5, h - 22, 1);
   int inner = w - 10;
   int fill = inner * (int)s->pct / 100;
   if (fill > 0) c.fillRoundRect(x + 5, y + 5, fill, h - 10, 3, 1);
 
   if (s->chg) {
-    // 充电闪电
-    uint8_t col = (fill > inner / 2) ? 0 : 1;
-    int bx = x + w / 2, by = y + 7;
-    c.drawLine(bx + 3, by, bx - 4, by + 12, col);
-    c.drawLine(bx - 4, by + 12, bx + 3, by + 12, col);
-    c.drawLine(bx + 3, by + 12, bx - 2, by + 24, col);
+    // 充电闪电（网络图标包）
+    uiIconScaled(c, IC_BOLT, x + w / 2 - 10, y + 8, 20, (fill > inner / 2) ? 0 : 1);
     txtCenter(c, SCR_W / 2, 158, "充电中", TF_BODY);
   } else {
     txtCenter(c, SCR_W / 2, 158, "使用电池", TF_BODY);
   }
-  txtCenter(c, SCR_W / 2, 180, "电量按 OCV 曲线估算，已滤波", TF_SMALL);
-  txtCenter(c, SCR_W / 2, 196, "BOOT 刷新   2xBOOT 返回", TF_SMALL);
 }
 
 static void* battCreate() {
@@ -203,26 +195,57 @@ const App batteryApp = {
   battDraw, battEvent, 1000
 };
 
-// =============================== 关机 ===============================
+// =============================== 关机 / 定时关机 ===============================
+struct PowerState { uint32_t lastRem = 0xFFFFFFFFu; };
+static void* powerCreate() { return new PowerState(); }
+static void  powerDestroy(void* p) { delete (PowerState*)p; }
+
 static void powerDraw(void*, Canvas& c) {
   c.fillScreen(0);
-  txtCenter(c, SCR_W / 2, 52, "长按 PWR 键 1.5 秒", TF_BODY);
-  txtCenter(c, SCR_W / 2, 74, "即可关机", TF_BODY);
-  c.drawRoundRect(38, 96, 124, 44, 10, 1);
-  txtCenter(c, SCR_W / 2, 123, "立即关机", TF_BODY);
-  txtCenter(c, SCR_W / 2, 166, "点击上方按钮也可关机", TF_SMALL);
+  c.drawRoundRect(38, 80, 124, 44, UI_RADIUS, 1);
+  txtCenter(c, SCR_W / 2, 107, "立即关机", TF_BODY);
+  // 定时关机快捷选项（30 分钟 / 1 小时 / 2 小时）
+  const int16_t xs[3] = {8, 70, 132};
+  const uint32_t ms[3] = {30u, 60u, 120u};
+  const char* labels[3] = {"30分", "1小时", "2小时"};
+  uint32_t cur = powerShutdownMinutes();
+  for (int i = 0; i < 3; i++) {
+    bool on = (cur == ms[i]);
+    if (on) c.fillRoundRect(xs[i], 140, 60, 34, UI_RADIUS, 1);
+    else    c.drawRoundRect(xs[i], 140, 60, 34, UI_RADIUS, 1);
+    txtCenter(c, xs[i] + 30, 162, labels[i], TF_SMALL, on ? 0 : 1);
+  }
+  if (cur > 0) {
+    uint32_t rem = powerShutdownRemainingMs() / 60000UL;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "定时关机 剩余 %lu 分", (unsigned long)(rem + 1));
+    txtCenter(c, SCR_W / 2, 194, buf, TF_SMALL);
+  }
 }
 
-static bool powerEvent(void*, const Event& e) {
+static bool powerEvent(void* p, const Event& e) {
+  PowerState* s = (PowerState*)p;
+  if (e.type == Event::TICK) {
+    uint32_t rem = powerShutdownRemainingMs() / 60000UL;
+    if (rem == s->lastRem) return false;
+    s->lastRem = rem;
+    return true;
+  }
   if (e.type == Event::TAP) {
-    if (e.y >= 92 && e.y <= 144) { g_powerOffReq = true; return true; }
+    if (e.y >= 76 && e.y <= 128) { g_powerOffReq = true; return true; }
+    if (e.y >= 136 && e.y <= 178) {
+      uint32_t mins = (e.x < 70) ? 30u : ((e.x < 132) ? 60u : 120u);
+      powerSetShutdownMinutes(powerShutdownMinutes() == mins ? 0 : mins);
+      s->lastRem = 0xFFFFFFFFu;
+      return true;
+    }
   }
   return false;
 }
 
 const App powerApp = {
-  "power", nullptr, nullptr, nullptr, nullptr,
-  powerDraw, powerEvent, 0
+  "power", powerCreate, powerDestroy, nullptr, nullptr,
+  powerDraw, powerEvent, 15000
 };
 
 // =============================== 关于 ===============================
@@ -239,7 +262,7 @@ static void* aboutCreate() {
   time_t now = time(nullptr);
   struct tm t;
   localtime_r(&now, &t);
-  char ts[32];
+  char ts[64];
   snprintf(ts, sizeof(ts), "%04d-%02d-%02d %02d:%02d",
            t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min);
   String txt;
@@ -261,8 +284,10 @@ static void* aboutCreate() {
   txt += "totp.txt: 令牌，每行 Issuer:Secret 或 otpauth://...\n";
   txt += "notes.txt: 笔记\n";
   txt += "readme.txt: 阅读器文本\n";
-  txt += "*.mp3: 本地音乐\n";
+  txt += "music/: 本地音乐与缓存\n";
+  txt += "icons.bin: 网络图标包缓存（8400B）\n";
   txt += "screensaver.bin: 屏保位图（200x200 1-bit，5000 字节）\n";
+  txt += "id_ed25519: 远程 SSH 私钥（远程里选择）\n";
   txt += "注意: SD 卡需为 FAT32（不支持 exFAT/NTFS）\n\n";
 
   txt += "操作说明\n";
@@ -273,13 +298,13 @@ static void* aboutCreate() {
   txt += "PWR 单击: 下一控件/向下翻页（输入模式: 编辑菜单）\n";
   txt += "PWR 双击: 确定（输入模式: 中文候选翻页）\n";
   txt += "PWR 长按 1.5s: 关机\n";
-  txt += "网络: 全部 HTTPS，并带全局请求缓存\n";
-  txt += "GitHub: 公共动态，可改用户名\n";
-  txt += "邮件: 设置里填写 IMAP 服务器/授权码\n";
-  txt += "蓝牙: BLE 双路 GATT 连接（S3 无 A2DP）\n";
-  txt += "SSH: 内置极简 SSH-2 客户端（curve25519/aes128-ctr/密码登录）\n";
+  txt += "网络: 全部 HTTPS，带全局缓存；图标取自网络\n";
+  txt += "GitHub / 邮件: 见设置\n";
+  txt += "远程: SSH / ADB / NC；SSH 可选 SD 私钥\n";
+  txt += "AI: OpenAI 兼容 API（DeepSeek 等，见设置）\n";
+  txt += "定时关机: 电源页选择 30分/1小时/2小时\n";
   txt += "屏保: 无操作 60s 自动进入，触摸/按键唤醒\n";
-  txt += "输入法: 4x3 网格（左3x3内容+右列 大小写/OK/删），数字与符号合并，支持中文拼音\n";
+  txt += "输入法: 4x3 网格，支持中文拼音与语音输入\n";
   s->text = txt;
   return s;
 }
@@ -291,8 +316,7 @@ static void aboutDraw(void* p, Canvas& c) {
     s->view.wrap(c, s->text, 182, TF_SMALL);
     s->wrapped = true;
   }
-  s->view.draw(c, 8, 18, 184, 168, 15, TF_SMALL);
-  txtCenter(c, SCR_W / 2, 197, "BOOT/PWR翻页  2xBOOT返回", TF_SMALL);
+  s->view.draw(c, 8, 16, 192, 182, 15, TF_SMALL);
 }
 
 static bool aboutEvent(void* p, const Event& e) {

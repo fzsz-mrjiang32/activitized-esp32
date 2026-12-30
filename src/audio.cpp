@@ -1,5 +1,4 @@
 #include "audio.h"
-#include "ble_audio.h"
 #include "config.h"
 #include "bus.h"
 #include <Wire.h>
@@ -193,15 +192,12 @@ struct AudioSrc {
   int pendingPos = 0;
 
   static bool isHttps(const String& u) { return u.startsWith("https://"); }
-  static bool isHttpOrHttps(const String& u) {
-    return u.startsWith("https://") || u.startsWith("http://");
-  }
+  static bool isHttpOrHttps(const String& u) { return isHttps(u); }
 
   static String resolveLocation(const String& base, const String& loc) {
-    if (loc.startsWith("https://") || loc.startsWith("http://")) return loc;
-    if (loc.startsWith("//")) {
-      return (isHttps(base) ? String("https:") : String("http:")) + loc;
-    }
+    if (loc.startsWith("https://")) return loc;
+    if (loc.startsWith("http://")) return String();   // 全 HTTPS：拒绝明文跳转
+    if (loc.startsWith("//")) return String("https:") + loc;
     if (loc.startsWith("/")) {
       int schemeEnd = base.indexOf("://");
       int slash = schemeEnd >= 0 ? base.indexOf('/', schemeEnd + 3) : -1;
@@ -612,8 +608,6 @@ static void audioTask(void*) {
         }
         if (nOut > 0) {
           s_i2s.write((const uint8_t*)out, (size_t)nOut * sizeof(int16_t));
-          // 播音槽（BLE）已就绪时同步推一份 PCM 到 BLE 环形缓冲（非阻塞）
-          if (bleSpeakerActive()) bleSpeakerPushPcm(out, (size_t)nOut);
         }
       }
 
@@ -752,8 +746,8 @@ static void dlTask(void* arg) {
 
   if (src && buf && src->open(a->url, true, false)) {
     s_dlTotal = src->total;
-    SD_MMC.mkdir("/music");
-    String tmpPath = String("/music/.tmp_dl.mp3");
+    SD_MMC.mkdir("/.act.data/music");
+    String tmpPath = String("/.act.data/music/.tmp_dl.mp3");
     SD_MMC.remove(tmpPath);
     File f = SD_MMC.open(tmpPath, FILE_WRITE);
     if (f) {
@@ -776,6 +770,24 @@ static void dlTask(void* arg) {
         }
       }
       f.close();
+      if (ok) {
+        // 校验下载内容是 ID3 或 MPEG 帧同步，而不是 CDN/版权错误页的 HTML
+        File chk = SD_MMC.open(tmpPath, FILE_READ);
+        uint8_t head[4] = {0};
+        bool audioOk = false;
+        if (chk) {
+          if (chk.read(head, 3) == 3) {
+            audioOk = (head[0] == 'I' && head[1] == 'D' && head[2] == '3') ||
+                      (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0);
+          }
+          chk.close();
+        }
+        if (!audioOk) {
+          Serial.printf("[music] downloaded non-audio (%02x %02x %02x)\n",
+                        head[0], head[1], head[2]);
+          ok = false;
+        }
+      }
       if (ok) {
         SD_MMC.remove(a->dest);
         ok = SD_MMC.rename(tmpPath, a->dest);
@@ -805,7 +817,7 @@ bool musicDownload(const char* url, const char* destPath) {
   strncpy(s_dlPath, destPath, sizeof(s_dlPath) - 1);
   s_dlPath[sizeof(s_dlPath) - 1] = 0;
 
-  if (xTaskCreatePinnedToCore(dlTask, "music_dl", 16 * 1024, a, 1, nullptr, 0) != pdPASS) {
+  if (xTaskCreatePinnedToCore(dlTask, "music_dl", 24 * 1024, a, 1, nullptr, 0) != pdPASS) {
     free(a);
     s_dlState = DL_ERROR;
     return false;
@@ -819,4 +831,90 @@ void musicGetDownloadInfo(MusicDlInfo& out) {
   out.total = s_dlTotal;
   strncpy(out.path, s_dlPath, sizeof(out.path) - 1);
   out.path[sizeof(out.path) - 1] = 0;
+}
+
+// ------------------------- 麦克风录音（语音输入） -------------------------
+static void writeLe16(uint8_t* p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
+static void writeLe32(uint8_t* p, uint32_t v) {
+  p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8);
+  p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+uint8_t* micRecordWav(size_t& outLen, uint32_t maxMs) {
+  outLen = 0;
+  if (maxMs > 8000) maxMs = 8000;
+  musicStop();
+  delay(80);
+  if (s_hwOpen) hwClose();
+
+  pinMode(PIN_AUDIO_PWR, OUTPUT);
+  digitalWrite(PIN_AUDIO_PWR, LOW);       // 音频电源开
+  pinMode(PIN_PA_CTRL, OUTPUT);
+  digitalWrite(PIN_PA_CTRL, LOW);         // 关功放，避免啸叫
+  delay(30);
+
+  // 启用 I2S DIN（板载麦克风经 ES8311 ASDOUT 接到 GPIO16）
+  s_i2s.setPins(PIN_I2S_BCLK, PIN_I2S_WS, PIN_I2S_DOUT, PIN_I2S_DIN, PIN_I2S_MCLK);
+  if (!s_i2s.begin(I2S_MODE_STD, 16000, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO)) {
+    digitalWrite(PIN_AUDIO_PWR, HIGH);
+    return nullptr;
+  }
+  delay(10);
+  es8311Init(16000);                      // 内含 ADC 使能（0x0A |= 0x40, 0x0D=0x01）
+  s_hwOpen = true;
+  s_hwRate = 16000;
+
+  const size_t maxSamples = (size_t)(16000UL * maxMs / 1000UL);
+  uint8_t* pcm = (uint8_t*)allocLarge(maxSamples * 2);
+  if (!pcm) {
+    hwClose();
+    return nullptr;
+  }
+
+  int16_t frame[64];   // 立体声 32 帧
+  size_t gotSamples = 0;
+  uint32_t t0 = millis();
+  while (gotSamples < maxSamples && millis() - t0 < maxMs) {
+    size_t n = s_i2s.readBytes((char*)frame, sizeof(frame));
+    if (n >= 4) {
+      int frames = (int)(n / 4);
+      int16_t* out = (int16_t*)(pcm + gotSamples * 2);
+      for (int i = 0; i < frames && gotSamples < maxSamples; i++) {
+        int32_t l = frame[i * 2], r = frame[i * 2 + 1];
+        out[i] = (int16_t)((l + r) / 2);
+        gotSamples++;
+      }
+    } else {
+      vTaskDelay(pdMS_TO_TICKS(2));
+    }
+  }
+  hwClose();
+
+  if (gotSamples < 1600) {   // 不足 0.1s 视为录音失败
+    free(pcm);
+    return nullptr;
+  }
+
+  const size_t dataBytes = gotSamples * 2;
+  uint8_t* wav = (uint8_t*)allocLarge(44 + dataBytes);
+  if (!wav) { free(pcm); return nullptr; }
+  memcpy(wav, "RIFF", 4);
+  writeLe32(wav + 4, (uint32_t)(36 + dataBytes));
+  memcpy(wav + 8, "WAVE", 4);
+  memcpy(wav + 12, "fmt ", 4);
+  writeLe32(wav + 16, 16);
+  writeLe16(wav + 20, 1);      // PCM
+  writeLe16(wav + 22, 1);      // mono
+  writeLe32(wav + 24, 16000);
+  writeLe32(wav + 28, 32000);  // byte rate
+  writeLe16(wav + 32, 2);      // block align
+  writeLe16(wav + 34, 16);     // bits per sample
+  memcpy(wav + 36, "data", 4);
+  writeLe32(wav + 40, (uint32_t)dataBytes);
+  memcpy(wav + 44, pcm, dataBytes);
+  free(pcm);
+  outLen = 44 + dataBytes;
+  Serial.printf("[mic] recorded %u samples (%u bytes)\n",
+                (unsigned)gotSamples, (unsigned)outLen);
+  return wav;
 }

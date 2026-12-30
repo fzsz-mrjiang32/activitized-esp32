@@ -9,6 +9,9 @@
 static float  s_cal[6] = {1, 0, 0, 0, 1, 0};
 static bool   s_calValid = false;
 static bool   s_calLoaded = false;
+// 点击/滑动判定阈值：200x200 屏上 20px 高的按钮，16px 太容易被手指微抖误判成滑动，
+// 导致小按钮"点不动"。用平滑坐标 + 20px 阈值，仍能可靠区分点击与真正滑动。
+static const int16_t kMoveThreshold = 20;
 
 static void calLoad() {
   if (s_calLoaded) return;
@@ -168,8 +171,9 @@ bool Touch::poll(TouchEvent& ev) {
     _lx = (int16_t)((2 * _lx + x) / 3);
     _ly = (int16_t)((2 * _ly + y) / 3);
     _lrx = rx; _lry = ry;
-    int dx = x - _sx, dy = y - _sy;
-    if (!_moved && (abs(dx) >= 16 || abs(dy) >= 16)) _moved = true;
+    // 用平滑后的坐标判移动，滤掉 FT6336 单帧毛刺导致的误判
+    int dx = _lx - _sx, dy = _ly - _sy;
+    if (!_moved && (abs(dx) >= kMoveThreshold || abs(dy) >= kMoveThreshold)) _moved = true;
     return false;
   }
   if (!down && _down) {
@@ -177,7 +181,7 @@ bool Touch::poll(TouchEvent& ev) {
     if (now - _lastEventMs < 60) return false;   // 防止松手抖动连发
     _lastEventMs = now;
     int dx = _lx - _sx, dy = _ly - _sy;
-    if (_moved || abs(dx) >= 16 || abs(dy) >= 16) {
+    if (_moved || abs(dx) >= kMoveThreshold || abs(dy) >= kMoveThreshold) {
       ev.type = TouchEvent::SWIPE;
       ev.x = _sx; ev.y = _sy;
       ev.dx = dx; ev.dy = dy;

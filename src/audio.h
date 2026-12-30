@@ -40,3 +40,7 @@ struct MusicDlInfo {
 
 bool     musicDownload(const char* url, const char* destPath);
 void     musicGetDownloadInfo(MusicDlInfo& out);
+
+// 板载麦克风（ES8311 ADC + I2S DIN=16）录音为 16kHz 单声道 16-bit WAV；
+// 返回 PSRAM 缓冲区（调用方 free），失败返回 nullptr。
+uint8_t* micRecordWav(size_t& outLen, uint32_t maxMs = 4000);

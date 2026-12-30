@@ -18,6 +18,16 @@ static bool isMp3(const String& n) {
   return l.endsWith(".mp3");
 }
 
+static bool isSshKey(const String& n) {
+  String l = n; l.toLowerCase();
+  return l.endsWith(".pem") || l.endsWith(".key") || l.endsWith(".id_rsa") ||
+         l == "id_ed25519" || l == "id_rsa" || l == "id_ecdsa";
+}
+
+bool g_selectSshKeyMode = false;
+String g_selectedSshKeyPath;
+bool g_sshKeyResultValid = false;
+
 static String parentOf(const String& dir) {
   if (dir == SD_ROOT || dir.length() <= 1) return String(SD_ROOT);
   int i = dir.lastIndexOf('/');
@@ -70,7 +80,10 @@ static void filesLoadDir(FilesState* s, const String& dir) {
   }
   SdEntry tmp[30];
   int k = sdList(dir, tmp, 30);
-  for (int i = 0; i < k && s->n < 32; i++) s->entries[s->n++] = tmp[i];
+  for (int i = 0; i < k && s->n < 32; i++) {
+    if (g_selectSshKeyMode && !tmp[i].isDir && !isSshKey(tmp[i].name)) continue;
+    s->entries[s->n++] = tmp[i];
+  }
   if (s->n == (dir != SD_ROOT ? 1 : 0)) s->notice = "（空目录）";
 }
 
@@ -104,49 +117,44 @@ static void filesDraw(void* p, Canvas& c) {
       s->view.wrap(c, s->text, 180, TF_BODY);
       s->needWrap = false;
     }
-    s->view.draw(c, 8, 33, 184, 148, 20, TF_BODY);
-    txtCenter(c, SCR_W / 2, 191, "滑动 / BOOT 下翻 / PWR 上翻", TF_SMALL);
+    s->view.draw(c, 8, 33, 192, 166, 20, TF_BODY);
     return;
   }
 
   // 列表模式
   String path = s->cwd;
   if (path.length() == 0) path = "/";
-  String title = "文件 " + path;
+  String title = g_selectSshKeyMode ? String("选择密钥 ") + path : String("文件 ") + path;
   title = txtEllipsize(c, title, 186, TF_SMALL);
   txtDraw(c, 6, 27, title.c_str(), TF_SMALL);
   c.drawLine(0, 30, SCR_W - 1, 30, 1);
 
   if (!sdReady()) {
-    txtCenter(c, SCR_W / 2, 72, "SD 卡未挂载", TF_MID);
-    txtCenter(c, SCR_W / 2, 100, "需要 FAT32，不支持 exFAT", TF_SMALL);
-    txtCenter(c, SCR_W / 2, 122, "点按屏幕重试挂载", TF_SMALL);
-    txtCenter(c, SCR_W / 2, 142, "也可到 设置 > 格式化 SD 卡", TF_SMALL);
-    return;
-  }
-  if (s->n == 0) {
-    String nt = s->notice.length() ? s->notice : String("（空目录）");
-    txtCenter(c, SCR_W / 2, 96, nt.c_str(), TF_BODY);
-    txtCenter(c, SCR_W / 2, 191, "2xBOOT 返回", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 96, "SD 卡未挂载", TF_MID);
     return;
   }
 
-  for (int i = 0; i < FL_ROWS; i++) {
+  int rowOff = 0;
+  if (g_selectSshKeyMode) {
+    txtDraw(c, 28, FL_Y0 + 17, "不使用密钥（密码登录）", TF_BODY);
+    c.drawLine(8, FL_Y0 + FL_RH - 2, 192, FL_Y0 + FL_RH - 2, 1);
+    rowOff = 1;
+  }
+
+  if (s->n == 0 && !g_selectSshKeyMode) {
+    String nt = s->notice.length() ? s->notice : String("（空目录）");
+    txtCenter(c, SCR_W / 2, 96, nt.c_str(), TF_BODY);
+    return;
+  }
+
+  int vis = FL_ROWS - rowOff;
+  for (int i = 0; i < vis; i++) {
     int idx = s->first + i;
     if (idx >= s->n) break;
     const SdEntry& en = s->entries[idx];
-    int y = FL_Y0 + i * FL_RH;
-    // 小图标
-    if (en.isDir) {
-      c.fillRect(10, y + 6, 12, 10, 1);
-      c.fillRect(10, y + 3, 6, 4, 1);
-      c.drawLine(15, y + 3, 17, y + 6, 0);
-    } else {
-      c.drawRect(11, y + 3, 10, 14, 1);
-      c.drawLine(13, y + 8, 19, y + 8, 1);
-      c.drawLine(13, y + 11, 19, y + 11, 1);
-      c.drawLine(13, y + 14, 17, y + 14, 1);
-    }
+    int y = FL_Y0 + (i + rowOff) * FL_RH;
+    // 文件夹/文件图标来自网络图标包，禁止手绘
+    uiIconScaled(c, en.isDir ? IC_FOLDER : IC_FILE, 8, y + 5, 14);
     String name = en.name;
     if (en.isDir && name != "..") name += "/";
     int16_t reserve = en.isDir ? 6 : 34;
@@ -159,23 +167,23 @@ static void filesDraw(void* p, Canvas& c) {
     }
     c.drawLine(8, y + FL_RH - 2, 192, y + FL_RH - 2, 1);
   }
-  // 滚动条
-  if (s->n > FL_ROWS) {
-    int trackY = FL_Y0, trackH = FL_ROWS * FL_RH;
-    c.drawRect(196, trackY, 3, trackH, 1);
-    int th = trackH * FL_ROWS / s->n;
-    if (th < 8) th = 8;
-    int maxFirst = s->n - FL_ROWS;
-    int ty = trackY + (trackH - th) * s->first / maxFirst;
-    c.fillRect(196, ty, 3, th, 1);
-  }
-  txtCenter(c, SCR_W / 2, 191, "点按打开  BOOT/PWR 滚动", TF_SMALL);
+  uiScrollBar(c, FL_Y0 + rowOff * FL_RH, vis * FL_RH, s->n, vis, s->first);
 }
 
 static bool filesTapList(FilesState* s, int16_t x, int16_t y) {
   if (!sdReady()) { s->notice = ""; return true; }
   if (y < FL_Y0 || y >= FL_Y0 + FL_ROWS * FL_RH) return false;
   int row = (y - FL_Y0) / FL_RH;
+  if (g_selectSshKeyMode) {
+    if (row == 0) {
+      g_selectedSshKeyPath = "";
+      g_sshKeyResultValid = true;
+      g_selectSshKeyMode = false;
+      mgr.pop();
+      return true;
+    }
+    row -= 1;
+  }
   int idx = s->first + row;
   if (idx < 0 || idx >= s->n) return false;
   SdEntry en = s->entries[idx];
@@ -184,6 +192,13 @@ static bool filesTapList(FilesState* s, int16_t x, int16_t y) {
     return true;
   }
   String full = joinPath(s->cwd, en.name);
+  if (g_selectSshKeyMode) {
+    g_selectedSshKeyPath = full;
+    g_sshKeyResultValid = true;
+    g_selectSshKeyMode = false;
+    mgr.pop();
+    return true;
+  }
   if (isMp3(en.name)) {
     musicPlay(full.c_str());
     mgr.push(&musicApp);
@@ -200,7 +215,15 @@ static bool filesTapList(FilesState* s, int16_t x, int16_t y) {
 
 static bool filesEvent(void* p, const Event& e) {
   FilesState* s = (FilesState*)p;
+  int vis = FL_ROWS - (g_selectSshKeyMode ? 1 : 0);
+  int maxFirst = s->n > vis ? s->n - vis : 0;
   if (e.type == Event::BACK) {
+    if (g_selectSshKeyMode) {
+      g_selectSshKeyMode = false;
+      g_selectedSshKeyPath = "";
+      g_sshKeyResultValid = true;
+      return true;
+    }
     if (s->mode == FM_TEXT) {
       s->mode = FM_LIST;
       return true;
@@ -225,7 +248,6 @@ static bool filesEvent(void* p, const Event& e) {
       s->view.scrollBy(e.dy < 0 ? 3 : -3);
     } else {
       int step = e.dy < 0 ? 3 : -3;
-      int maxFirst = s->n > FL_ROWS ? s->n - FL_ROWS : 0;
       s->first = constrain(s->first + step, 0, maxFirst);
     }
     return true;
@@ -236,7 +258,6 @@ static bool filesEvent(void* p, const Event& e) {
       s->view.scrollBy(dir * 5);
     } else {
       int step = dir * 3;
-      int maxFirst = s->n > FL_ROWS ? s->n - FL_ROWS : 0;
       s->first = constrain(s->first + step, 0, maxFirst);
     }
     return true;
@@ -289,7 +310,7 @@ static const char* kReaderFallback =
 static void* readerCreate() {
   ReaderState* s = new ReaderState();
   String t;
-  if (sdReady() && sdReadText(String(SD_ROOT) + "readme.txt", t, 12000) && t.length() > 0) {
+  if (sdReady() && sdReadText(actPath("readme.txt"), t, 12000) && t.length() > 0) {
     s->text = t;
   } else {
     s->text = kReaderFallback;
@@ -306,8 +327,7 @@ static void readerDraw(void* p, Canvas& c) {
     s->view.wrap(c, s->text, 180, TF_BODY);
     s->wrapped = true;
   }
-  s->view.draw(c, 8, 22, 184, 160, 20, TF_BODY);
-  txtCenter(c, SCR_W / 2, 192, "滑动或 BOOT/PWR 翻页", TF_SMALL);
+  s->view.draw(c, 8, 22, 192, 176, 20, TF_BODY);
 }
 
 static bool readerEvent(void* p, const Event& e) {
@@ -343,7 +363,7 @@ struct NotesState {
 static void* notesCreate() {
   NotesState* s = new NotesState();
   String t;
-  if (sdReady() && sdReadText(String(SD_ROOT) + "notes.txt", t, 4000)) {
+  if (sdReady() && sdReadText(actPath("notes.txt"), t, 4000)) {
     s->text = t;
   } else if (s_notesFallback.length()) {
     s->text = s_notesFallback;
@@ -368,8 +388,7 @@ static void notesDraw(void* p, Canvas& c) {
     s->view.wrap(c, s->text, 180, TF_BODY);
     s->wrapped = true;
   }
-  s->view.draw(c, 8, 22, 184, 160, 20, TF_BODY);
-  txtCenter(c, SCR_W / 2, 192, "点按编辑  滑动翻阅", TF_SMALL);
+  s->view.draw(c, 8, 22, 192, 176, 20, TF_BODY);
 }
 
 static bool notesEvent(void* p, const Event& e) {
@@ -381,7 +400,7 @@ static bool notesEvent(void* p, const Event& e) {
       s->kb.close();
       s->wrapped = false;
       if (s->text.length() == 0) s->text = " ";
-      bool ok = sdReady() && sdWriteText(String(SD_ROOT) + "notes.txt", s->text);
+      bool ok = sdReady() && sdWriteText(actPath("notes.txt"), s->text);
       if (!ok) s_notesFallback = s->text;
       return true;
     }

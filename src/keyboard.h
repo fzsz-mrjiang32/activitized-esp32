@@ -29,7 +29,7 @@
 class SoftKeyboard {
  public:
   void open(const char* title, const char* initial = "", uint8_t maxLen = 60, bool masked = false);
-  void close() { _open = false; }
+  void close();
   bool isOpen() const { return _open; }
   void draw(Canvas& c) const;
 
@@ -52,6 +52,7 @@ class SoftKeyboard {
 
   bool _open = false;
   bool _masked = false;
+  bool _voiceActive = false;
   bool _cn = false;               // 中文拼音输入
   bool _upper = false;            // 字母大写（Shift）
   uint8_t _maxLen = 60;

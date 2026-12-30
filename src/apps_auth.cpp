@@ -120,7 +120,7 @@ static void authDrawPin(AuthState* s, Canvas& c) {
   int x0 = (SCR_W - (PIN_LEN * bw + (PIN_LEN - 1) * gap)) / 2;
   for (int i = 0; i < PIN_LEN; i++) {
     int x = x0 + i * (bw + gap);
-    c.drawRoundRect(x, 38, bw, bh, 5, 1);
+    c.drawRoundRect(x, 38, bw, bh, UI_RADIUS, 1);
     if (i < (int)s->input.length()) {
       c.fillCircle(x + bw / 2, 38 + bh / 2, 4, 1);
     }
@@ -129,7 +129,6 @@ static void authDrawPin(AuthState* s, Canvas& c) {
   txtCenter(c, SCR_W / 2, 80, m.c_str(), TF_SMALL);
 
   s->panel.draw(c);
-  txtCenter(c, SCR_W / 2, 197, "点按数字  PWR双击确定", TF_SMALL);
 }
 
 static int totpSegFor(const TotpItem* it, time_t now) {

@@ -2,6 +2,7 @@
 #include "ui.h"
 #include "cnfont.h"
 #include "component.h"
+#include "voice_input.h"
 #include <ctype.h>
 #include <string.h>
 
@@ -72,10 +73,10 @@ void drawMenu(Canvas& c, const char* const* labels, int focus) {
     int col = i % 3, row = i / 3;
     int x = kMenuX + col * kMenuColPitch;
     int y = kMenuY + row * kMenuRowPitch;
-    c.fillRoundRect(x, y, kMenuKeyW, kMenuKeyH, 6, 0);
-    c.drawRoundRect(x, y, kMenuKeyW, kMenuKeyH, 6, 1);
+    c.fillRoundRect(x, y, kMenuKeyW, kMenuKeyH, UI_RADIUS, 0);
+    c.drawRoundRect(x, y, kMenuKeyW, kMenuKeyH, UI_RADIUS, 1);
     if (i == focus) {
-      c.drawRoundRect(x + 1, y + 1, kMenuKeyW - 2, kMenuKeyH - 2, 5, 1);
+      c.drawRoundRect(x + 1, y + 1, kMenuKeyW - 2, kMenuKeyH - 2, UI_RADIUS, 1);
       c.fillRoundRect(x + 2, y + 8, 3, kMenuKeyH - 16, 1, 1);
     }
     txtCenter(c, x + kMenuKeyW / 2, y + 22, labels[i], TF_SMALL);
@@ -83,6 +84,12 @@ void drawMenu(Canvas& c, const char* const* labels, int focus) {
 }
 
 }  // namespace
+
+void SoftKeyboard::close() {
+  _open = false;
+  _voiceActive = false;
+  voiceCancel();
+}
 
 void SoftKeyboard::open(const char* title, const char* initial, uint8_t maxLen, bool masked) {
   _open = true;
@@ -384,6 +391,15 @@ bool SoftKeyboard::tapCandidate(int idx) {
 // ------------------------- 事件入口 -------------------------
 int SoftKeyboard::handleEvent(const Event& e) {
   if (!_open) return 0;
+  if (e.type == Event::TICK) {
+    if (!_voiceActive) return 0;
+    String text, err;
+    int r = voiceTick(text, err);
+    if (r == 0) return 0;
+    _voiceActive = false;
+    if (r == 1) insertBytes(text.c_str());
+    return 1;
+  }
   switch (e.type) {
     case Event::BACK:
       if (_menu != MN_NONE) { _menu = MN_NONE; return 1; }
@@ -447,6 +463,13 @@ int SoftKeyboard::handleEvent(const Event& e) {
           return 2;
         }
         doEditAction(i);
+        return 1;
+      }
+      // 文本框右侧语音输入按钮（42x22）
+      if (e.y >= 16 && e.y <= 40 && e.x >= 152) {
+        if (!_voiceActive) {
+          if (voiceBeginRecord(4000)) _voiceActive = true;
+        }
         return 1;
       }
       int ci = candIndexAt(e.x, e.y);
@@ -514,8 +537,9 @@ int SoftKeyboard::handleEvent(const Event& e) {
 
 // ------------------------- 渲染 -------------------------
 void SoftKeyboard::drawTextBox(Canvas& c) const {
-  c.drawRoundRect(2, 17, 196, 22, 5, 1);
-  const int maxW = 184;
+  c.drawRoundRect(2, 17, 196, 22, UI_RADIUS, 1);
+  // 右上角留给语音输入按钮（42x22），文本区最大 144px
+  const int maxW = 144;
   String before, after;
   if (_masked) {
     int nBefore = utf8Len(String(_buf).substring(0, _cur).c_str());
@@ -546,7 +570,7 @@ void SoftKeyboard::drawTextBox(Canvas& c) const {
   int16_t cx = 6 + txtWidth(c, before.c_str(), TF_SMALL);
   c.fillRect(cx, 21, 2, 14, 1);
   if (after.length() > 0) {
-    int16_t avail = 194 - (cx + 4);
+    int16_t avail = 150 - (cx + 4);
     if (avail > 8) {
       String right = txtEllipsize(c, after, avail, TF_SMALL);
       txtDraw(c, cx + 4, 32, right.c_str(), TF_SMALL);
@@ -582,8 +606,8 @@ void SoftKeyboard::drawGrid(Canvas& c) const {
     int y = kGridY + row * kRowPitch;
     for (int col = 0; col < 4; col++) {
       int x = kGridX + col * kColPitch;
-      c.fillRoundRect(x, y, kKeyW, kKeyH, 6, 0);
-      c.drawRoundRect(x, y, kKeyW, kKeyH, 6, 1);
+      c.fillRoundRect(x, y, kKeyW, kKeyH, UI_RADIUS, 0);
+      c.drawRoundRect(x, y, kKeyW, kKeyH, UI_RADIUS, 1);
 
       char label[8] = {0};
       bool small = false;
@@ -630,31 +654,30 @@ void SoftKeyboard::draw(Canvas& c) const {
   if (!_open) return;
   c.fillScreen(0);
   drawTextBox(c);
+  // 语音输入按钮（网络图标包，禁止手绘）；识别中实心反白
+  if (_voiceActive) c.fillRoundRect(154, 17, 42, 22, 4, 1);
+  else              c.drawRoundRect(154, 17, 42, 22, 4, 1);
+  uiIconScaled(c, IC_VOICE, 168, 22, 12, _voiceActive ? 0 : 1);
+
   if (_menu == MN_NONE) {
     if (candidateMode()) drawCandidates(c);
     drawGrid(c);
-    if (candidateMode()) {
+    if (voiceStatus()[0]) {
+      drawTips(c, voiceStatus());
+    } else if (candidateMode()) {
       int pages = (_candCount + kCandPerPage - 1) / kCandPerPage;
       if (_candCount <= 0) {
-        drawTips(c, "无此拼音 退格重输");
+        drawTips(c, "无此拼音");
       } else if (pages > 1) {
         int page = _candIdx / kCandPerPage + 1;
-        char b[40];
-        snprintf(b, sizeof(b), "%d/%d页 点候选上屏 PWR翻页", page, pages);
+        char b[32];
+        snprintf(b, sizeof(b), "%d/%d 页", page, pages);
         drawTips(c, b);
-      } else {
-        drawTips(c, "点候选上屏 PWR编辑");
       }
-    } else if (_kind == K_NUM || _kind == K_SYM) {
-      drawTips(c, "左右滑切数字/符号 PWR编辑");
-    } else {
-      drawTips(c, "BOOT菜单 PWR编辑 长按提交");
     }
   } else if (_menu == MN_KIND) {
     drawMenu(c, kKindLabels, _menuFocus);
-    drawTips(c, "PWR切换 双击执行");
   } else {
     drawMenu(c, kEditLabels, _menuFocus);
-    drawTips(c, "PWR切换 双击执行");
   }
 }

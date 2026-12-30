@@ -32,7 +32,7 @@ COUNT = 95
 
 # name, (font_path, ttc_index, font_size), px, ascent, threshold, description
 FACES = [
-    ("kFont12", (NOTO_LIGHT, 2, 13), 13, 10, 104, "Noto Sans CJK SC Light 13px"),
+    ("kFont12", (NOTO_LIGHT, 2, 13), 13, 10, 85, "Noto Sans CJK SC Light 13px"),
     ("kFont16", (NOTO_LIGHT, 2, 17), 17, 13, 104, "Noto Sans CJK SC Light 17px"),
     ("kFont16b", (NOTO_DEMI, 2, 17), 17, 13, 112, "Noto Sans CJK SC DemiLight 17px"),
     ("kFont24b", (NOTO_DEMI, 2, 25), 26, 20, 112, "Noto Sans CJK SC DemiLight 25px"),

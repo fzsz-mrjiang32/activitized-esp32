@@ -15,7 +15,7 @@
 #include "audio.h"
 #include "bus.h"
 #include "screensaver.h"
-#include "ble_audio.h"
+#include "icons.h"
 #include <esp_sleep.h>
 #include <driver/rtc_io.h>
 
@@ -91,6 +91,10 @@ void systemDeepSleep() {
 }
 
 void setup() {
+  // 墨水屏全刷、SD 挂载重试、TLS 握手都可能超过 Arduino 默认 5s 任务看门狗，
+  // 触发反复重启（表现为"开机卡住"）。本设备主循环无硬实时要求，关闭 loop WDT。
+  disableLoopWDT();
+
   // ---- 电源自锁（第一件事）----
   // 上电/深睡唤醒后先解除 RTC hold，再 pinMode→HIGH 锁住电池供电。
   rtc_gpio_hold_dis((gpio_num_t)PIN_VBAT_CTRL);
@@ -136,6 +140,7 @@ void setup() {
   Serial.printf("totp:  %d tokens\n", totpCount());
 
   netBegin();
+  iconsInit();
   musicInit();
   screensaverReload();
 
@@ -154,18 +159,18 @@ void loop() {
   digitalWrite(PIN_LED, ((millis() / 500) & 1) ? LOW : HIGH);
 
   bool changed = mgr.tick(millis());
+  bool inputDirty = false;   // 用户交互/唤醒触发，必须立刻刷屏
 
   // 电池采样 / 充电检测 / 电量平滑（内部每 500ms 采一次）
   powerLoop();
-
-  // BLE 双连接管理：扫描结束自动连接、播音写队列、回环转发（未初始化时立即返回）
-  bleAudioPoll();
 
   // 网络状态机（自动重连 / 连上后自动 NTP 对时并写 RTC）
   static uint32_t lastNetMs = 0;
   if (millis() - lastNetMs >= 100) {
     lastNetMs = millis();
     netLoop();
+    // 注意：绝不在主循环里做同步 HTTPS（如 iconsRefresh），否则每 30s 会阻塞
+    // 数秒造成"不定期卡顿"。网络图标包仅在设置页由用户手动点"更新图标包"时拉取。
   }
 
   uint32_t nowMs = millis();
@@ -175,10 +180,11 @@ void loop() {
     s_scrActive = false;
     s_lastActivity = nowMs;
     changed = true;
+    inputDirty = true;
     Serial.println("[ss] wake");
   };
   auto emit = [&](const Event& e) {
-    if (e.type != Event::TICK) s_lastActivity = nowMs;
+    if (e.type != Event::TICK) { s_lastActivity = nowMs; inputDirty = true; }
     changed |= mgr.dispatch(e);
   };
 
@@ -345,6 +351,7 @@ void loop() {
   }
 
   // ---------------- 关机 / 深睡请求 ----------------
+  if (powerShutdownDue()) g_powerOffReq = true;
   if (g_powerOffReq) {
     g_powerOffReq = false;
     doPowerOff();
@@ -366,10 +373,17 @@ void loop() {
     }
   }
 
+  // 刷屏节流：局刷 0.3s 会阻塞主循环，若周期性重绘（TICK）过密会饿死 touch.poll()，
+  // 表现为"切到某页/点按钮就卡住"。用户交互立即刷，纯 tick 重绘限制最小间隔。
+  static uint32_t lastFlushMs = 0;
   if (changed && !s_scrActive) {
-    mgr.draw(canvas);
-    uiStatusBar(canvas);
-    display.flush(canvas);     // 内部整帧局刷（0.3s）
+    if (inputDirty || nowMs - lastFlushMs >= 400) {
+      mgr.draw(canvas);
+      uiStatusBar(canvas);
+      display.flush(canvas);     // 内部整帧局刷（0.3s）
+      lastFlushMs = millis();
+      inputDirty = false;
+    }
   }
 
   delay(10);

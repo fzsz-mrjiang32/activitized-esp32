@@ -27,8 +27,8 @@ static const LauncherItem kItems[] = {
   {&powerApp,     IC_POWER,     "电源"},
   {&githubApp,    IC_GITHUB,    "GitHub"},
   {&mailApp,      IC_MAIL,      "邮件"},
-  {&bleApp,       IC_BLUETOOTH, "蓝牙"},
-  {&sshApp,       IC_SSH,       "SSH"},
+  {&remoteApp,    IC_REMOTE,    "远程"},
+  {&aiApp,        IC_AI,        "AI"},
 };
 static const int kItemCount = (int)(sizeof(kItems) / sizeof(kItems[0]));
 static const int COLS = 3, ROWS = 3;

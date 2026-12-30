@@ -28,6 +28,9 @@ uint16_t s_lastLoggedPct = 255;
 // 防抖：目标百分比连续两次一致才允许移动，避免在曲线拐点来回抖
 uint8_t  s_lastTarget = 255;
 uint8_t  s_targetSame = 0;
+uint32_t s_shutdownMinutes = 0;     // 定时关机设置（0=关闭）
+uint32_t s_shutdownDeadline = 0;    // millis() 截止时刻
+bool     s_shutdownDue = false;
 
 uint16_t readMedianMv() {
   uint16_t v[9];
@@ -170,6 +173,10 @@ void powerInit() {
 void powerLoop() {
   if (!s_inited) return;
   uint32_t now = millis();
+  if (s_shutdownMinutes > 0 && !s_shutdownDue && now >= s_shutdownDeadline) {
+    s_shutdownDue = true;
+    Serial.println("[pwr] shutdown timer due");
+  }
   if (now - s_lastSampleMs < SAMPLE_MS) return;
   s_lastSampleMs = now;
   sample(false);
@@ -178,3 +185,27 @@ void powerLoop() {
 uint16_t powerBatteryMilliVolts() { return s_mv; }
 uint8_t  powerBatteryPercent()    { return s_pct; }
 bool     powerCharging()          { return s_charging; }
+
+void powerSetShutdownMinutes(uint32_t minutes) {
+  s_shutdownMinutes = minutes;
+  s_shutdownDue = false;
+  if (minutes == 0) {
+    s_shutdownDeadline = 0;
+  } else {
+    // 上限 24 小时，避免 uint32_t 溢出
+    if (minutes > 24UL * 60UL) minutes = 24UL * 60UL;
+    s_shutdownMinutes = minutes;
+    s_shutdownDeadline = millis() + minutes * 60000UL;
+  }
+  Serial.printf("[pwr] shutdown timer = %u min\n", (unsigned)s_shutdownMinutes);
+}
+
+uint32_t powerShutdownMinutes() { return s_shutdownMinutes; }
+
+uint32_t powerShutdownRemainingMs() {
+  if (s_shutdownMinutes == 0 || s_shutdownDue) return 0;
+  uint32_t now = millis();
+  return now >= s_shutdownDeadline ? 0 : (s_shutdownDeadline - now);
+}
+
+bool powerShutdownDue() { return s_shutdownDue; }

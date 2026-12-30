@@ -1,7 +1,8 @@
 #include "online.h"
 #include "cnfont.h"
-#include <WiFi.h>
 #include "httpcache.h"
+#include "store.h"
+#include <WiFi.h>
 #include <ctype.h>
 #include <stdio.h>
 
@@ -23,14 +24,31 @@ String urlEncode(const String& s) {
   return out;
 }
 
-// ------------------------- 极简 JSON 读取工具 -------------------------
-static void skipWs(const String& s, int& p) {
-  int n = (int)s.length();
-  while (p < n) {
-    char c = s[p];
-    if (c == ' ' || c == '\t' || c == '\r' || c == '\n') p++;
-    else break;
+const char* sourceName(uint8_t src) {
+  switch (src) {
+    case SRC_NETEASE: return "网易云";
+    case SRC_DEEZER:  return "Deezer";
+    case SRC_SPOTIFY: return "Spotify";
+    default:          return "?";
   }
+}
+
+// Spotify Bearer Token 从 SD 卡 /.act.data/spotify.txt 读取（设置入口已移除）
+String spotifyTokenGet() {
+  String t;
+  if (!sdReady() || !sdReadText(actPath("spotify.txt"), t, 1024)) return "";
+  t.trim();
+  return t;
+}
+
+void spotifyTokenSet(const String& token) {
+  // 兼容保留：统一由 SD 卡文件提供
+  (void)token;
+}
+
+// ------------------------- 轻量 JSON 解析（范围式） -------------------------
+static void skipWs(const String& s, int& p, int end) {
+  while (p < end && (s[p] == ' ' || s[p] == '\t' || s[p] == '\r' || s[p] == '\n')) p++;
 }
 
 static int hexVal(char c) {
@@ -40,17 +58,16 @@ static int hexVal(char c) {
   return -1;
 }
 
-static bool parseStr(const String& s, int& p, String& out) {
-  skipWs(s, p);
-  int n = (int)s.length();
-  if (p >= n || s[p] != '"') return false;
+// 解析 s[p..end) 处的 JSON 字符串（不跳过前导空白）；成功时 p 停在结束引号后
+static bool parseStr(const String& s, int& p, int end, String& out) {
+  if (p >= end || s[p] != '"') return false;
   p++;
   out = "";
-  while (p < n) {
+  while (p < end) {
     char c = s[p++];
     if (c == '"') return true;
     if (c == '\\') {
-      if (p >= n) break;
+      if (p >= end) break;
       char e = s[p++];
       switch (e) {
         case '"': out += '"'; break;
@@ -63,7 +80,7 @@ static bool parseStr(const String& s, int& p, String& out) {
         case 't': out += '\t'; break;
         case 'u': {
           uint32_t cp = 0;
-          bool ok = (p + 4 <= n);
+          bool ok = (p + 4 <= end);
           for (int i = 0; i < 4 && ok; i++) {
             int h = hexVal(s[p + i]);
             if (h < 0) { ok = false; break; }
@@ -71,8 +88,7 @@ static bool parseStr(const String& s, int& p, String& out) {
           }
           if (ok) {
             p += 4;
-            // 代理对
-            if (cp >= 0xD800 && cp <= 0xDBFF && p + 6 <= n && s[p] == '\\' && s[p + 1] == 'u') {
+            if (cp >= 0xD800 && cp <= 0xDBFF && p + 6 <= end && s[p] == '\\' && s[p + 1] == 'u') {
               uint32_t lo = 0;
               bool ok2 = true;
               for (int i = 0; i < 4; i++) {
@@ -100,17 +116,16 @@ static bool parseStr(const String& s, int& p, String& out) {
   return false;
 }
 
-static void skipValue(const String& s, int& p) {
-  skipWs(s, p);
-  int n = (int)s.length();
-  if (p >= n) return;
+static void skipValue(const String& s, int& p, int end) {
+  skipWs(s, p, end);
+  if (p >= end) return;
   char ch = s[p];
-  if (ch == '"') { String dummy; parseStr(s, p, dummy); return; }
+  if (ch == '"') { String d; parseStr(s, p, end, d); return; }
   if (ch == '{' || ch == '[') {
     int depth = 0;
-    while (p < n) {
+    while (p < end) {
       char c = s[p];
-      if (c == '"') { String dummy; if (!parseStr(s, p, dummy)) return; continue; }
+      if (c == '"') { String d; if (!parseStr(s, p, end, d)) return; continue; }
       if (c == '{' || c == '[') depth++;
       else if (c == '}' || c == ']') {
         depth--;
@@ -120,133 +135,416 @@ static void skipValue(const String& s, int& p) {
     }
     return;
   }
-  while (p < n) {
+  while (p < end) {
     char c = s[p];
     if (c == ',' || c == '}' || c == ']' || c == ' ' || c == '\r' || c == '\n' || c == '\t') break;
     p++;
   }
 }
 
-// 从 p 处解析数字（整数或小数），返回 double
-static double parseNumber(const String& s, int& p) {
-  skipWs(s, p);
-  int n = (int)s.length();
+static double parseNumber(const String& s, int p, int end) {
+  skipWs(s, p, end);
   int start = p;
-  if (p < n && (s[p] == '-' || s[p] == '+')) p++;
-  while (p < n && (isdigit((unsigned char)s[p]) || s[p] == '.' || s[p] == 'e' || s[p] == 'E' ||
-                   ((s[p] == '+' || s[p] == '-') && p > start && (s[p-1] == 'e' || s[p-1] == 'E')))) p++;
-  String t = s.substring(start, p);
-  return t.toDouble();
+  if (p < end && (s[p] == '-' || s[p] == '+')) p++;
+  while (p < end && (isdigit((unsigned char)s[p]) || s[p] == '.' || s[p] == 'e' || s[p] == 'E' ||
+                     ((s[p] == '+' || s[p] == '-') && p > start && (s[p-1] == 'e' || s[p-1] == 'E')))) p++;
+  return s.substring(start, p).toDouble();
 }
 
-// 解析数组第一个对象里的指定字符串字段
-static void parseArtists(const String& s, int& p, String& artist) {
-  skipWs(s, p);
-  int arrStart = p;
-  skipValue(s, p);
-  String arr = s.substring(arrStart, p);
-  int a = arr.indexOf('{');
-  if (a < 0) return;
-  int depth = 0, end = -1;
-  for (int i = a; i < (int)arr.length(); i++) {
-    char c = arr[i];
-    if (c == '"') {
-      i++;
-      while (i < (int)arr.length() && arr[i] != '"') {
-        if (arr[i] == '\\') i++;
-        i++;
-      }
-    } else if (c == '{') depth++;
-    else if (c == '}') {
-      depth--;
-      if (depth == 0) { end = i; break; }
-    }
-  }
-  if (end < 0) return;
-  String obj = arr.substring(a, end + 1);
-  int q = 1;
-  while (q < (int)obj.length()) {
-    skipWs(obj, q);
-    if (q >= (int)obj.length() || obj[q] == '}') break;
-    String k;
-    if (!parseStr(obj, q, k)) break;
-    skipWs(obj, q);
-    if (q < (int)obj.length() && obj[q] == ':') q++;
-    skipWs(obj, q);
-    if (k == "name") { parseStr(obj, q, artist); break; }
-    skipValue(obj, q);
-    skipWs(obj, q);
-    if (q < (int)obj.length() && obj[q] == ',') q++;
-  }
-}
-
-static bool parseSongObject(const String& s, int& p, OnlineSong& out) {
-  skipWs(s, p);
-  int n = (int)s.length();
-  if (p >= n || s[p] != '{') return false;
+// 在对象范围 [objStart, objEnd) 内查找顶层 key，返回其值范围
+static bool jsonGet(const String& s, int objStart, int objEnd, const char* key,
+                    int& valStart, int& valEnd) {
+  int p = objStart;
+  skipWs(s, p, objEnd);
+  if (p >= objEnd || s[p] != '{') return false;
   p++;
-  out.id = 0;
-  out.name = "";
-  out.artist = "";
-  out.durationMs = 0;
-  while (p < n) {
-    skipWs(s, p);
-    if (p < n && s[p] == '}') { p++; return out.id > 0; }
-    String key;
-    if (!parseStr(s, p, key)) return false;
-    skipWs(s, p);
-    if (p < n && s[p] == ':') p++;
-    skipWs(s, p);
-    if (key == "id") out.id = (int64_t)parseNumber(s, p);
-    else if (key == "name") parseStr(s, p, out.name);
-    else if (key == "duration") out.durationMs = (uint32_t)parseNumber(s, p);
-    else if (key == "artists") parseArtists(s, p, out.artist);
-    else skipValue(s, p);
-    skipWs(s, p);
-    if (p < n && s[p] == ',') { p++; continue; }
+  while (p < objEnd) {
+    skipWs(s, p, objEnd);
+    if (p >= objEnd || s[p] == '}') return false;
+    String k;
+    if (!parseStr(s, p, objEnd, k)) return false;
+    skipWs(s, p, objEnd);
+    if (p < objEnd && s[p] == ':') p++;
+    skipWs(s, p, objEnd);
+    int vs = p, ve = p;
+    if (p < objEnd && (s[p] == '{' || s[p] == '[')) {
+      skipValue(s, p, objEnd);
+      ve = p;
+    } else if (p < objEnd && s[p] == '"') {
+      String d;
+      parseStr(s, p, objEnd, d);
+      ve = p;
+    } else {
+      while (p < objEnd && s[p] != ',' && s[p] != '}' && s[p] != ' ' &&
+             s[p] != '\r' && s[p] != '\n' && s[p] != '\t') p++;
+      ve = p;
+    }
+    if (k == key) { valStart = vs; valEnd = ve; return true; }
+    skipWs(s, p, objEnd);
+    if (p < objEnd && s[p] == ',') p++;
   }
   return false;
 }
 
-int onlineSearch(const String& keyword, OnlineSong* out, int max) {
-  if (keyword.length() == 0 || max <= 0) return 0;
-  if (WiFi.status() != WL_CONNECTED) return 0;
-  String url = String("https://music.163.com/api/search/get/web?csrf_token=&s=") +
-               urlEncode(keyword) + "&type=1&offset=0&total=true&limit=" + String(max);
-  String payload;
-  int code = 0;
-  String headers = "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\n"
-                   "Referer: https://music.163.com/\n";
-  if (!httpGetCached(url, headers, 10UL * 60UL * 1000UL, payload, false, &code)) {
-    Serial.printf("[online] search failed http=%d\n", code);
-    return 0;
-  }
-
-  int idx = payload.indexOf("\"songs\":");
-  if (idx < 0) return 0;
-  int p = idx + 8;
-  skipWs(payload, p);
-  if (p >= (int)payload.length() || payload[p] != '[') return 0;
-  p++;
-  int count = 0;
-  while (p < (int)payload.length() && count < max) {
-    skipWs(payload, p);
-    if (p >= (int)payload.length()) break;
-    if (payload[p] == ']') break;
-    if (payload[p] == ',') { p++; continue; }
-    if (payload[p] != '{') break;
-    OnlineSong song;
-    int before = p;
-    if (!parseSongObject(payload, p, song)) { if (p <= before) break; continue; }
-    if (song.id > 0) {
-      out[count++] = song;
-    }
-  }
-  return count;
+static String jsonStr(const String& s, int vs, int ve) {
+  String d;
+  int p = vs;
+  parseStr(s, p, ve, d);
+  return d;
 }
 
-String onlineStreamUrl(int64_t id) {
-  char buf[64];
-  snprintf(buf, sizeof(buf), "https://music.163.com/song/media/outer/url?id=%lld.mp3", (long long)id);
-  return String(buf);
+// 取数组 [arrStart, arrEnd) 的第 idx 个顶层元素的范围
+static bool jsonArrItem(const String& s, int arrStart, int arrEnd, int idx,
+                        int& vs, int& ve) {
+  int p = arrStart;
+  skipWs(s, p, arrEnd);
+  if (p >= arrEnd || s[p] != '[') return false;
+  p++;
+  int i = 0;
+  while (p < arrEnd) {
+    skipWs(s, p, arrEnd);
+    if (p >= arrEnd || s[p] == ']') return false;
+    if (s[p] == ',') { p++; continue; }
+    vs = p;
+    if (s[p] == '{' || s[p] == '[') skipValue(s, p, arrEnd);
+    else if (s[p] == '"') { String d; parseStr(s, p, arrEnd, d); }
+    else {
+      while (p < arrEnd && s[p] != ',' && s[p] != ']' && s[p] != '}' &&
+             s[p] != ' ' && s[p] != '\r' && s[p] != '\n') p++;
+    }
+    ve = p;
+    if (i == idx) return true;
+    i++;
+    skipWs(s, p, arrEnd);
+    if (p < arrEnd && s[p] == ',') p++;
+  }
+  return false;
+}
+
+// 从 artists 数组中取第一个 name
+static String jsonFirstArtistName(const String& s, int vs, int ve) {
+  int is, ie;
+  if (!jsonArrItem(s, vs, ve, 0, is, ie)) return "";
+  int ns, ne;
+  if (!jsonGet(s, is, ie, "name", ns, ne)) return "";
+  return jsonStr(s, ns, ne);
+}
+
+// ------------------------- 统一请求 -------------------------
+static bool apiGet(const String& url, const String& headers, String& out, int* codeOut = nullptr) {
+  if (WiFi.status() != WL_CONNECTED) { if (codeOut) *codeOut = 0; return false; }
+  int code = 0;
+  bool ok = httpGetCached(url, headers, 5UL * 60UL * 1000UL, out, false, &code);
+  if (codeOut) *codeOut = code;
+  if (!ok) Serial.printf("[online] GET %s -> %d\n", url.c_str(), code);
+  return ok;
+}
+
+// ------------------------- 各音源解析 -------------------------
+static const int kPageSize = 10;
+
+static int searchNetease(const String& keyword, int page, OnlineSong* out, int max, int* totalOut) {
+  int offset = (page - 1) * kPageSize;
+  String url = String("https://music.163.com/api/search/get/web?csrf_token=&s=") +
+               urlEncode(keyword) + "&type=1&offset=" + String(offset) +
+               "&total=true&limit=" + String(max > 0 ? max : kPageSize);
+  String headers = "User-Agent: Mozilla/5.0\nReferer: https://music.163.com/\n";
+  String body;
+  if (!apiGet(url, headers, body)) return 0;
+  if (totalOut) {
+    int ts, te;
+    if (jsonGet(body, 0, body.length(), "songCount", ts, te))
+      *totalOut = (int)parseNumber(body, ts, te);
+  }
+  int rs, re;
+  if (!jsonGet(body, 0, body.length(), "songs", rs, re)) return 0;
+  int n = 0;
+  for (int i = 0; i < max; i++) {
+    int os, oe;
+    if (!jsonArrItem(body, rs, re, i, os, oe)) break;
+    OnlineSong s;
+    s.source = SRC_NETEASE;
+    int vs, ve;
+    if (jsonGet(body, os, oe, "id", vs, ve)) s.id = (int64_t)parseNumber(body, vs, ve);
+    if (jsonGet(body, os, oe, "name", vs, ve)) s.name = jsonStr(body, vs, ve);
+    if (jsonGet(body, os, oe, "duration", vs, ve)) s.durationMs = (uint32_t)parseNumber(body, vs, ve);
+    if (jsonGet(body, os, oe, "artists", vs, ve)) s.artist = jsonFirstArtistName(body, vs, ve);
+    if (jsonGet(body, os, oe, "album", vs, ve)) {
+      int as, ae, be = ve;
+      if (jsonGet(body, vs, be, "name", as, ae)) s.album = jsonStr(body, as, ae);
+      if (jsonGet(body, vs, be, "id", as, ae)) s.albumId = String((int64_t)parseNumber(body, as, ae));
+    }
+    if (s.id > 0) {
+      char u[96];
+      snprintf(u, sizeof(u), "https://music.163.com/song/media/outer/url?id=%lld.mp3", (long long)s.id);
+      s.streamUrl = u;
+      out[n++] = s;
+    }
+  }
+  return n;
+}
+
+static int parseDeezerList(const String& body, const char* arrayKey, int keyStart, int keyEnd,
+                           OnlineSong* out, int max, int* totalOut) {
+  if (totalOut) {
+    int ts, te;
+    if (jsonGet(body, keyStart, keyEnd, "total", ts, te))
+      *totalOut = (int)parseNumber(body, ts, te);
+  }
+  int rs, re;
+  if (!jsonGet(body, keyStart, keyEnd, arrayKey, rs, re)) return 0;
+  int n = 0;
+  for (int i = 0; i < max; i++) {
+    int os, oe;
+    if (!jsonArrItem(body, rs, re, i, os, oe)) break;
+    OnlineSong s;
+    s.source = SRC_DEEZER;
+    int vs, ve;
+    if (jsonGet(body, os, oe, "id", vs, ve)) s.id = (int64_t)parseNumber(body, vs, ve);
+    if (jsonGet(body, os, oe, "title", vs, ve)) s.name = jsonStr(body, vs, ve);
+    if (jsonGet(body, os, oe, "duration", vs, ve)) s.durationMs = (uint32_t)parseNumber(body, vs, ve) * 1000UL;
+    if (jsonGet(body, os, oe, "preview", vs, ve)) s.streamUrl = jsonStr(body, vs, ve);
+    if (jsonGet(body, os, oe, "artist", vs, ve)) {
+      int as, ae;
+      if (jsonGet(body, vs, ve, "name", as, ae)) s.artist = jsonStr(body, as, ae);
+      if (jsonGet(body, vs, ve, "id", as, ae)) s.artistId = String((int64_t)parseNumber(body, as, ae));
+    }
+    if (jsonGet(body, os, oe, "album", vs, ve)) {
+      int as, ae;
+      if (jsonGet(body, vs, ve, "title", as, ae)) s.album = jsonStr(body, as, ae);
+      if (jsonGet(body, vs, ve, "id", as, ae)) s.albumId = String((int64_t)parseNumber(body, as, ae));
+    }
+    if (s.id > 0 && s.name.length()) out[n++] = s;
+  }
+  return n;
+}
+
+static int searchDeezer(const String& keyword, int page, OnlineSong* out, int max, int* totalOut) {
+  int idx = (page - 1) * kPageSize;
+  String url = String("https://api.deezer.com/search?q=") + urlEncode(keyword) +
+               "&index=" + String(idx) + "&limit=" + String(max > 0 ? max : kPageSize);
+  String body;
+  if (!apiGet(url, "", body)) return 0;
+  return parseDeezerList(body, "data", 0, body.length(), out, max, totalOut);
+}
+
+static int parseSpotifyList(const String& body, const char* arrayKey, int keyStart, int keyEnd,
+                            OnlineSong* out, int max, int* totalOut) {
+  if (totalOut) {
+    int ts, te;
+    if (jsonGet(body, keyStart, keyEnd, "total", ts, te))
+      *totalOut = (int)parseNumber(body, ts, te);
+  }
+  int rs, re;
+  if (!jsonGet(body, keyStart, keyEnd, arrayKey, rs, re)) return 0;
+  int n = 0;
+  for (int i = 0; i < max; i++) {
+    int os, oe;
+    if (!jsonArrItem(body, rs, re, i, os, oe)) break;
+    OnlineSong s;
+    s.source = SRC_SPOTIFY;
+    int vs, ve;
+    if (jsonGet(body, os, oe, "id", vs, ve)) s.id = 0;  // Spotify id 为字符串，保留 0 用于收藏去重时靠 name
+    if (jsonGet(body, os, oe, "name", vs, ve)) s.name = jsonStr(body, vs, ve);
+    if (jsonGet(body, os, oe, "duration_ms", vs, ve)) s.durationMs = (uint32_t)parseNumber(body, vs, ve);
+    if (jsonGet(body, os, oe, "preview_url", vs, ve)) s.streamUrl = jsonStr(body, vs, ve);
+    if (jsonGet(body, os, oe, "artists", vs, ve)) s.artist = jsonFirstArtistName(body, vs, ve);
+    if (jsonGet(body, os, oe, "album", vs, ve)) {
+      int as, ae;
+      if (jsonGet(body, vs, ve, "name", as, ae)) s.album = jsonStr(body, as, ae);
+      if (jsonGet(body, vs, ve, "id", as, ae)) s.albumId = jsonStr(body, as, ae);
+    }
+    if (s.name.length()) out[n++] = s;
+  }
+  return n;
+}
+
+static int searchSpotify(const String& keyword, int page, OnlineSong* out, int max, int* totalOut) {
+  String token = spotifyTokenGet();
+  if (!token.length()) return 0;
+  int offset = (page - 1) * kPageSize;
+  String url = String("https://api.spotify.com/v1/search?q=") + urlEncode(keyword) +
+               "&type=track&limit=" + String(max > 0 ? max : kPageSize) +
+               "&offset=" + String(offset);
+  String headers = "Authorization: Bearer " + token + "\n";
+  String body;
+  if (!apiGet(url, headers, body)) return 0;
+  int ts, te;
+  if (jsonGet(body, 0, body.length(), "tracks", ts, te))
+    return parseSpotifyList(body, "items", ts, te, out, max, totalOut);
+  return 0;
+}
+
+int onlineSearch(const String& keyword, uint8_t source, int page,
+                 OnlineSong* out, int max, int* totalOut) {
+  if (totalOut) *totalOut = 0;
+  if (!out || max <= 0 || keyword.length() == 0 || page < 1) return 0;
+  if (source == SRC_DEEZER)  return searchDeezer(keyword, page, out, max, totalOut);
+  if (source == SRC_SPOTIFY) return searchSpotify(keyword, page, out, max, totalOut);
+  return searchNetease(keyword, page, out, max, totalOut);
+}
+
+// 网易云：先查 player/url API 拿到真实 CDN 直链，避免 302 到版权提示页导致下载失败
+static String neteaseResolve(int64_t id) {
+  char buf[128];
+  snprintf(buf, sizeof(buf),
+           "https://music.163.com/api/song/enhance/player/url?ids=[%lld]&br=128000",
+           (long long)id);
+  String headers = "User-Agent: Mozilla/5.0\nReferer: https://music.163.com/\n";
+  String body;
+  if (!apiGet(buf, headers, body)) return "";
+  int ds, de;
+  if (!jsonGet(body, 0, body.length(), "data", ds, de)) return "";
+  int os, oe;
+  if (!jsonArrItem(body, ds, de, 0, os, oe)) return "";
+  int us, ue;
+  if (!jsonGet(body, os, oe, "url", us, ue)) return "";
+  String u = jsonStr(body, us, ue);
+  if (!u.startsWith("https://")) return "";
+  return u;
+}
+
+String onlineResolveStream(OnlineSong& song) {
+  if (song.streamUrl.startsWith("https://")) return song.streamUrl;
+  if (song.source == SRC_NETEASE && song.id > 0) {
+    String u = neteaseResolve(song.id);
+    if (u.length()) { song.streamUrl = u; return u; }
+    // API 无版权直链时退回 outer 302（AudioSrc 会跟随重定向并校验音频类型）
+    char buf[96];
+    snprintf(buf, sizeof(buf), "https://music.163.com/song/media/outer/url?id=%lld.mp3",
+             (long long)song.id);
+    return String(buf);
+  }
+  return "";
+}
+
+int onlineAlbumTracks(uint8_t source, const String& albumId, OnlineSong* out, int max) {
+  if (!out || max <= 0 || albumId.length() == 0) return 0;
+  String body;
+  if (source == SRC_DEEZER) {
+    String url = "https://api.deezer.com/album/" + albumId + "/tracks?limit=" + String(max);
+    if (!apiGet(url, "", body)) return 0;
+    int n = 0;
+    int rs, re;
+    if (!jsonGet(body, 0, body.length(), "data", rs, re)) return 0;
+    for (int i = 0; i < max; i++) {
+      int os, oe;
+      if (!jsonArrItem(body, rs, re, i, os, oe)) break;
+      OnlineSong s;
+      s.source = SRC_DEEZER;
+      int vs, ve;
+      if (jsonGet(body, os, oe, "id", vs, ve)) s.id = (int64_t)parseNumber(body, vs, ve);
+      if (jsonGet(body, os, oe, "title", vs, ve)) s.name = jsonStr(body, vs, ve);
+      if (jsonGet(body, os, oe, "duration", vs, ve)) s.durationMs = (uint32_t)parseNumber(body, vs, ve) * 1000UL;
+      if (jsonGet(body, os, oe, "preview", vs, ve)) s.streamUrl = jsonStr(body, vs, ve);
+      if (jsonGet(body, os, oe, "artist", vs, ve)) {
+        int as, ae;
+        if (jsonGet(body, vs, ve, "name", as, ae)) s.artist = jsonStr(body, as, ae);
+        if (jsonGet(body, vs, ve, "id", as, ae)) s.artistId = String((int64_t)parseNumber(body, as, ae));
+      }
+      s.albumId = albumId;
+      if (s.id > 0 && s.name.length()) out[n++] = s;
+    }
+    return n;
+  }
+  if (source == SRC_NETEASE) {
+    String url = "https://music.163.com/api/album/" + albumId;
+    String headers = "User-Agent: Mozilla/5.0\nReferer: https://music.163.com/\n";
+    if (!apiGet(url, headers, body)) return 0;
+    int als, ale;
+    if (!jsonGet(body, 0, body.length(), "album", als, ale)) return 0;
+    int rs, re;
+    if (!jsonGet(body, als, ale, "songs", rs, re)) return 0;
+    int n = 0;
+    for (int i = 0; i < max; i++) {
+      int os, oe;
+      if (!jsonArrItem(body, rs, re, i, os, oe)) break;
+      OnlineSong s;
+      s.source = SRC_NETEASE;
+      s.albumId = albumId;
+      int vs, ve;
+      if (jsonGet(body, os, oe, "id", vs, ve)) s.id = (int64_t)parseNumber(body, vs, ve);
+      if (jsonGet(body, os, oe, "name", vs, ve)) s.name = jsonStr(body, vs, ve);
+      if (jsonGet(body, os, oe, "duration", vs, ve)) s.durationMs = (uint32_t)parseNumber(body, vs, ve);
+      if (jsonGet(body, os, oe, "artists", vs, ve)) s.artist = jsonFirstArtistName(body, vs, ve);
+      if (s.id > 0) {
+        char u[96];
+        snprintf(u, sizeof(u), "https://music.163.com/song/media/outer/url?id=%lld.mp3", (long long)s.id);
+        s.streamUrl = u;
+        out[n++] = s;
+      }
+    }
+    return n;
+  }
+  if (source == SRC_SPOTIFY) {
+    String token = spotifyTokenGet();
+    if (!token.length()) return 0;
+    String url = "https://api.spotify.com/v1/albums/" + albumId + "/tracks?limit=" + String(max);
+    String headers = "Authorization: Bearer " + token + "\n";
+    if (!apiGet(url, headers, body)) return 0;
+    return parseSpotifyList(body, "items", 0, body.length(), out, max, nullptr);
+  }
+  return 0;
+}
+
+int onlineArtistTracks(uint8_t source, const String& artistId, OnlineSong* out, int max) {
+  if (!out || max <= 0 || artistId.length() == 0) return 0;
+  String body;
+  if (source == SRC_DEEZER) {
+    String url = "https://api.deezer.com/artist/" + artistId + "/top?limit=" + String(max);
+    if (!apiGet(url, "", body)) return 0;
+    return parseDeezerList(body, "data", 0, body.length(), out, max, nullptr);
+  }
+  if (source == SRC_SPOTIFY) {
+    String token = spotifyTokenGet();
+    if (!token.length()) return 0;
+    String url = "https://api.spotify.com/v1/artists/" + artistId + "/top-tracks?market=US";
+    String headers = "Authorization: Bearer " + token + "\n";
+    if (!apiGet(url, headers, body)) return 0;
+    return parseSpotifyList(body, "tracks", 0, body.length(), out, max, nullptr);
+  }
+  if (source == SRC_NETEASE) {
+    // artistId 此时存的是歌手名：搜索该歌手并取前若干首
+    return searchNetease(artistId, 1, out, max, nullptr);
+  }
+  return 0;
+}
+
+// ------------------------- 歌词 -------------------------
+static bool lyricsFromLrclib(const OnlineSong& song, String& out) {
+  String url = "https://lrclib.net/api/get?artist_name=" + urlEncode(song.artist) +
+               "&track_name=" + urlEncode(song.name);
+  if (song.durationMs > 0) url += "&duration=" + String(song.durationMs / 1000UL);
+  String body;
+  if (!apiGet(url, "", body)) return false;
+  int vs, ve;
+  if (jsonGet(body, 0, body.length(), "syncedLyrics", vs, ve)) {
+    out = jsonStr(body, vs, ve);
+  } else if (jsonGet(body, 0, body.length(), "plainLyrics", vs, ve)) {
+    out = jsonStr(body, vs, ve);
+  } else return false;
+  return out.length() > 0;
+}
+
+static bool lyricsFromNetease(int64_t id, String& out) {
+  char url[128];
+  snprintf(url, sizeof(url), "https://music.163.com/api/song/lyric?id=%lld&lv=1&kv=1&tv=-1",
+           (long long)id);
+  String headers = "User-Agent: Mozilla/5.0\nReferer: https://music.163.com/\n";
+  String body;
+  if (!apiGet(url, headers, body)) return false;
+  int ls, le;
+  if (!jsonGet(body, 0, body.length(), "lrc", ls, le)) return false;
+  int ts, te;
+  if (!jsonGet(body, ls, le, "lyric", ts, te)) return false;
+  out = jsonStr(body, ts, te);
+  return out.length() > 0;
+}
+
+bool onlineLyrics(const OnlineSong& song, String& out) {
+  out = "";
+  // LRCLIB 覆盖多语言（俄文/日文/中文/英文），且开放免鉴权；网易云 lrc 兜底
+  if (lyricsFromLrclib(song, out)) return true;
+  if (song.source == SRC_NETEASE && song.id > 0) return lyricsFromNetease(song.id, out);
+  return false;
 }

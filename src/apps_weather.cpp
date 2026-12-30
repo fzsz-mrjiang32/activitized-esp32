@@ -293,7 +293,7 @@ static void drawWeatherMain(WeatherState* s, Canvas& c) {
     int x = 4 + i * 64;
     int y = 140;
     int w = 60, h = 52;
-    c.drawRoundRect(x, y, w, h, 6, 1);
+    c.drawRoundRect(x, y, w, h, UI_RADIUS, 1);
     txtCenter(c, x + w / 2, y + 14, kDays[i], TF_SMALL);
     String d = txtEllipsize(c, wmoDesc(s->days[i].code), w - 6, TF_SMALL);
     txtCenter(c, x + w / 2, y + 27, d.c_str(), TF_SMALL);

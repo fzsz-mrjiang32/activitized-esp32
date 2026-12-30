@@ -28,6 +28,14 @@ struct Transport {
 
 typedef void (*RngFn)(void* ctx, uint8_t* out, size_t len);
 
+// 公钥认证回调：给定待签数据，输出算法名、SSH 公钥 blob 和签名 blob
+struct KeyAuth {
+  bool (*pub)(void* ctx, std::string& algOut, std::vector<uint8_t>& pubBlobOut) = nullptr;
+  bool (*sign)(void* ctx, const uint8_t* data, size_t len,
+               std::vector<uint8_t>& sigOut) = nullptr;
+  void* ctx = nullptr;
+};
+
 class Client {
  public:
   // 绑定传输层与随机源（随机源用于 KEX cookie/临时密钥/填充字节）
@@ -35,6 +43,9 @@ class Client {
   // 阻塞完成 TCP + 版本交换 + KEX + 认证 + 打开 shell 通道；失败时返回 false 并设置 error()
   bool connect(const char* host, uint16_t port, const char* user, const char* pass,
                int timeoutMs = 12000);
+  // 使用 SD 卡私钥进行 publickey 认证（密码可留空）
+  bool connectWithKey(const char* host, uint16_t port, const char* user,
+                      const KeyAuth& keyAuth, int timeoutMs = 12000);
   // 非阻塞读取服务器数据并写入终端缓冲（主循环 TICK 调用）
   void poll();
   bool sendData(const uint8_t* data, size_t len);
@@ -88,6 +99,8 @@ class Client {
   Terminal _term;
   uint32_t _rxTotal = 0;
 
+  bool connectAuth(const char* host, uint16_t port, const char* user, const char* pass,
+                   const KeyAuth& keyAuth, int timeoutMs);
   void resetState();
   void fail(const std::string& msg);
   void rngFill(uint8_t* out, size_t n);

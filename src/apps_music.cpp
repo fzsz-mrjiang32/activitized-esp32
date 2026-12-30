@@ -6,18 +6,32 @@
 #include "online.h"
 #include "net.h"
 #include "keyboard.h"
+#include "cnfont.h"
 #include <Preferences.h>
 #include <SD_MMC.h>
 #include <stdio.h>
+#include <string.h>
 
-static const int MAX_TRACKS = 32;
-static const int MAX_ONLINE = 16;
+static const int MAX_TRACKS = 64;
+static const int MAX_ONLINE = 10;      // 与 online.cpp kPageSize 一致
+static const int MAX_BROWSE = 25;
+static const int MAX_HIST = 30;
+static const int MAX_ONLINE_FAV = 40;
 static const int MAX_PLAYLISTS = 12;
-static const int MAX_PL_TRACKS = 32;
-static const char* FAV_PL_PATH = "/music/fav.m3u";
+static const int MAX_PL_TRACKS = 64;
+static const int PAGE_SIZE = 10;
+// 4 列按钮统一网格：左右 4px 边距、4px 间距、每键 45px（>=40x20 触控下限）
+static const int16_t ROW4_X[4] = {4, 53, 102, 151};
+static const int16_t ROW4_W = 45;
+static const int16_t ROW4_MID[3] = {51, 100, 149};  // 触摸命中分界（间隙中点）
 
-enum MView : uint8_t { MV_LOCAL, MV_PLAYLIST, MV_ONLINE, MV_PLAYER };
-enum OPhase : uint8_t { OP_INPUT, OP_SEARCHING, OP_READY, OP_ERROR };
+static const char* FAV_PL_PATH   = "/.act.data/music/fav.m3u";
+static const char* FAV_ONL_PATH  = "/.act.data/music/fav_online.tsv";
+static const char* SEARCH_HIST   = "/.act.data/music/search_hist.txt";
+static const char* PLAY_HIST     = "/.act.data/music/play_hist.txt";
+
+enum MView : uint8_t { MV_LOCAL, MV_PLAYLIST, MV_ONLINE, MV_BROWSE, MV_LYRICS, MV_PLAYER };
+enum OPhase : uint8_t { OP_READY, OP_SEARCHING, OP_ERROR };
 enum PlayMode : uint8_t { PM_LOOP = 0, PM_SINGLE = 1, PM_SHUFFLE = 2, PM_SEQ = 3 };
 enum PlaySrc : uint8_t { PS_LOCAL = 0, PS_PLAYLIST = 1, PS_ONLINE = 2 };
 
@@ -25,20 +39,108 @@ struct PlaylistEntry {
   String path;
   String name;
   int count = 0;
+  int onlineFav = 0;   // 1 = 在线收藏虚拟歌单
 };
 
+// ------------------------- SD 文本工具 -------------------------
+static int loadLines(const char* path, String* out, int max) {
+  String txt;
+  if (!sdReady() || !sdReadText(path, txt, 16000)) return 0;
+  int n = 0, p = 0;
+  while (p < (int)txt.length() && n < max) {
+    int nl = txt.indexOf('\n', p);
+    if (nl < 0) nl = (int)txt.length();
+    String line = txt.substring(p, nl);
+    p = nl + 1;
+    line.trim();
+    if (line.length()) out[n++] = line;
+  }
+  return n;
+}
+
+static bool saveLines(const char* path, const String* lines, int n) {
+  if (!sdReady()) return false;
+  SD_MMC.mkdir("/.act.data/music");
+  String content;
+  for (int i = 0; i < n; i++) { content += lines[i]; content += '\n'; }
+  return sdWriteText(path, content);
+}
+
+// 最新记录放第一行，去重，上限 max
+static void recordHistory(const char* path, const String& line, int max) {
+  if (!sdReady() || line.length() == 0) return;
+  String old[MAX_HIST];
+  int n = loadLines(path, old, MAX_HIST);
+  String out[MAX_HIST];
+  int k = 0;
+  if (k < max) out[k++] = line;
+  for (int i = 0; i < n && k < max; i++) {
+    if (old[i] == line) continue;
+    out[k++] = old[i];
+  }
+  saveLines(path, out, k);
+}
+
+static String encField(const String& s) {
+  String r = s;
+  r.replace("|", "%7C");
+  r.replace("\t", " ");
+  r.replace("\r", " ");
+  r.replace("\n", " ");
+  return r;
+}
+static String decField(const String& s) {
+  String r = s;
+  r.replace("%7C", "|");
+  return r;
+}
+
+static String songToLine(const OnlineSong& s) {
+  char buf[32];
+  snprintf(buf, sizeof(buf), "%u|%lld|%lu|", (unsigned)s.source, (long long)s.id,
+           (unsigned long)s.durationMs);
+  return String(buf) + encField(s.name) + "|" + encField(s.artist) + "|" +
+         encField(s.album) + "|" + encField(s.albumId) + "|" +
+         encField(s.artistId) + "|" + encField(s.streamUrl);
+}
+
+static bool lineToSong(const String& line, OnlineSong& s) {
+  int parts[9];
+  int n = 0, p = 0;
+  while (n < 9 && p <= (int)line.length()) {
+    parts[n++] = p;
+    int bar = line.indexOf('|', p);
+    if (bar < 0) break;
+    p = bar + 1;
+  }
+  if (n < 9) return false;
+  auto field = [&](int i) -> String {
+    int end = (i + 1 < n) ? parts[i + 1] : (int)line.length();
+    return decField(line.substring(parts[i], end - 1));
+  };
+  s.source = (uint8_t)field(0).toInt();
+  s.id = (int64_t)field(1).toDouble();
+  s.durationMs = (uint32_t)field(2).toInt();
+  s.name = field(3);
+  s.artist = field(4);
+  s.album = field(5);
+  s.albumId = field(6);
+  s.artistId = field(7);
+  s.streamUrl = field(8);
+  return s.name.length() > 0;
+}
+
+// ------------------------- 文件扫描 -------------------------
 static void scanMp3(const String& dir, int depth, String* out, int& count) {
   if (depth > 3 || count >= MAX_TRACKS) return;
-  SdEntry arr[24];
-  int k = sdList(dir, arr, 24);
+  SdEntry arr[32];
+  int k = sdList(dir, arr, 32);
   for (int i = 0; i < k && count < MAX_TRACKS; i++) {
-    if (arr[i].name == "..") continue;
+    if (arr[i].name == ".." || arr[i].name.startsWith(".")) continue;
     String full = dir.endsWith("/") ? dir + arr[i].name : dir + "/" + arr[i].name;
-    if (arr[i].isDir) {
-      scanMp3(full, depth + 1, out, count);
-    } else {
-      String l = arr[i].name;
-      l.toLowerCase();
+    if (arr[i].isDir) scanMp3(full, depth + 1, out, count);
+    else {
+      String l = arr[i].name; l.toLowerCase();
       if (l.endsWith(".mp3")) out[count++] = full;
     }
   }
@@ -46,16 +148,14 @@ static void scanMp3(const String& dir, int depth, String* out, int& count) {
 
 static void scanM3u(const String& dir, int depth, String* out, int& count) {
   if (depth > 2 || count >= MAX_PLAYLISTS) return;
-  SdEntry arr[24];
-  int k = sdList(dir, arr, 24);
+  SdEntry arr[32];
+  int k = sdList(dir, arr, 32);
   for (int i = 0; i < k && count < MAX_PLAYLISTS; i++) {
     if (arr[i].name == ".." || arr[i].name.startsWith(".")) continue;
     String full = dir.endsWith("/") ? dir + arr[i].name : dir + "/" + arr[i].name;
-    if (arr[i].isDir) {
-      scanM3u(full, depth + 1, out, count);
-    } else {
-      String l = arr[i].name;
-      l.toLowerCase();
+    if (arr[i].isDir) scanM3u(full, depth + 1, out, count);
+    else {
+      String l = arr[i].name; l.toLowerCase();
       if (l.endsWith(".m3u") && full != FAV_PL_PATH) out[count++] = full;
     }
   }
@@ -64,8 +164,7 @@ static void scanM3u(const String& dir, int depth, String* out, int& count) {
 static String prettyName(const String& path) {
   int slash = path.lastIndexOf('/');
   String base = slash >= 0 ? path.substring(slash + 1) : path;
-  String l = base;
-  l.toLowerCase();
+  String l = base; l.toLowerCase();
   if (l.endsWith(".mp3") || l.endsWith(".m3u")) base = base.substring(0, base.length() - 4);
   return base;
 }
@@ -93,7 +192,7 @@ static String makeDestPath(const OnlineSong& sg) {
     snprintf(idb, sizeof(idb), "song_%lld", (long long)sg.id);
     base = String(idb);
   }
-  return String("/music/") + base + ".mp3";
+  return String("/.act.data/music/") + base + ".mp3";
 }
 
 static String fmtTime(uint32_t sec) {
@@ -104,122 +203,112 @@ static String fmtTime(uint32_t sec) {
 
 static const char* playModeLabel(PlayMode m) {
   switch (m) {
-    case PM_LOOP:    return "循环";
-    case PM_SINGLE:  return "单曲";
+    case PM_LOOP: return "循环";
+    case PM_SINGLE: return "单曲";
     case PM_SHUFFLE: return "随机";
-    case PM_SEQ:     return "顺序";
+    case PM_SEQ: return "顺序";
   }
   return "循环";
 }
 
 static int loadM3uTracks(const String& plPath, String* out, int maxCount) {
-  if (!sdReady()) return 0;
-  String txt;
-  if (!sdReadText(plPath, txt, 12000)) return 0;
-  int cnt = 0;
-  int p = 0;
-  while (p < (int)txt.length() && cnt < maxCount) {
-    int nl = txt.indexOf('\n', p);
-    if (nl < 0) nl = (int)txt.length();
-    String line = txt.substring(p, nl);
-    p = nl + 1;
-    line.trim();
-    if (line.length() == 0 || line.startsWith("#")) continue;
-    if (!line.startsWith("/")) line = String("/") + line;
-    out[cnt++] = line;
-  }
-  return cnt;
+  return loadLines(plPath.c_str(), out, maxCount);
 }
 
 static bool saveM3uTracks(const String& plPath, const String* tracks, int count) {
-  if (!sdReady()) return false;
-  SD_MMC.mkdir("/music");
-  String content = "#EXTM3U\n";
-  for (int i = 0; i < count; i++) {
-    content += tracks[i];
-    content += '\n';
-  }
-  return sdWriteText(plPath, content);
+  return saveLines(plPath.c_str(), tracks, count);
 }
 
+// ------------------------- 状态 -------------------------
 struct MusicState {
   MView view = MV_LOCAL;
   MView backView = MV_LOCAL;
   PlayMode mode = PM_LOOP;
   PlaySrc playSrc = PS_LOCAL;
 
-  // 本地全部曲目
   String tracks[MAX_TRACKS];
-  int n = 0;
-  int firstL = 0;
-  int curIdx = -1;
+  int n = 0, firstL = 0, curIdx = -1;
 
-  // 本地歌单
   PlaylistEntry playlists[MAX_PLAYLISTS];
-  int plCount = 0;
-  int firstPl = 0;
-  int openPl = -1;                      // -1=歌单列表, >=0=正在查看的歌单索引
+  int plCount = 0, firstPl = 0, openPl = -1;
   String plTracks[MAX_PL_TRACKS];
-  int plTrackCount = 0;
-  int firstPlTrack = 0;
-  int activePl = -1;                    // 当前正在播放的歌单索引
-  int curPlTrack = -1;
-
-  // 我喜欢缓存（用于播放页快速显示收藏状态）
+  int plTrackCount = 0, firstPlTrack = 0;
+  int activePl = -1, curPlTrack = -1;
   String favTracks[MAX_PL_TRACKS];
   int favCount = 0;
+  OnlineSong favOnline[MAX_ONLINE_FAV];
+  int favOnlineCount = 0;
 
-  // 在线
-  OnlineSong songs[MAX_ONLINE];
-  int sn = 0;
-  int firstO = 0;
-  int curOnline = -1;
-  OPhase ophase = OP_INPUT;
+  // 在线搜索 / 分页
+  uint8_t source = SRC_NETEASE;
   String keyword;
+  int page = 1, totalResults = 0;
+  OnlineSong songs[MAX_ONLINE];
+  int sn = 0, firstO = 0;
+  OPhase ophase = OP_READY;
   String oerr;
-  String notice;
-  SoftKeyboard kb;
+  String searchHist[MAX_HIST];
+  int searchHistCount = 0;
+  String playHist[MAX_HIST];
+  int playHistCount = 0;
 
-  // 刷新检测
+  // 浏览（专辑/歌手）与歌词
+  String browseTitle;
+  OnlineSong browseSongs[MAX_BROWSE];
+  int bn = 0, firstB = 0;
+  MView browseBack = MV_PLAYER;
+  String lyrics;
+  ScrollView lyricsView;
+  String lyricsTitle;
+  MView lyricsBack = MV_PLAYER;
+  bool lyricsWrapped = false;
+
+  // 当前播放的在线歌曲快照（保证播放页/歌词/收藏不依赖列表位置）
+  OnlineSong curSong;
+  bool hasCurSong = false;
+
+  SoftKeyboard kb;
+  bool kbSearchHist = false;
+
   uint8_t lastState = 255;
   uint8_t prevPlayState = MUSIC_IDLE;
   uint32_t lastBucket = 0xFFFFFFFF;
-  uint32_t lastSize = 0;
+  uint32_t lastSize = 0xFFFFFFFF;
   uint8_t lastVol = 255;
   uint8_t lastDlState = DL_IDLE;
   uint32_t lastDlBucket = 0xFFFFFFFF;
+  int marqueeTick = 0;
+  String notice;
 };
 
-static const int LOC_Y0 = 46, LOC_RH = 34, LOC_ROWS = 4;
-static const int PL_Y0  = 46, PL_RH  = 34, PL_ROWS  = 4;
-static const int PLD_Y0 = 46, PLD_RH = 34, PLD_ROWS = 4;
-static const int ONL_Y0 = 74, ONL_RH = 34, ONL_ROWS = 3;
-
-static bool isTrackSaved(const MusicState* s, const String& path) {
-  for (int i = 0; i < s->n; i++) {
-    if (s->tracks[i] == path) return true;
-  }
-  return false;
-}
-
-static bool isFavTrack(const MusicState* s, const String& path) {
-  for (int i = 0; i < s->favCount; i++) {
-    if (s->favTracks[i] == path) return true;
-  }
-  return false;
-}
+static const int TAB_Y = 16, TAB_H = 22;
+static const int LIST_Y0 = 44, LIST_RH = 34, LIST_ROWS = 4;
+// 在线页：顶部标签栏 16..40，音源/搜索 44..66，分页/历史 68..88，列表 90..174
+static const int ONL_Y0 = 90, ONL_RH = 30, ONL_ROWS = 3;
 
 static void refreshFavCache(MusicState* s) {
   s->favCount = loadM3uTracks(FAV_PL_PATH, s->favTracks, MAX_PL_TRACKS);
+  String lines[MAX_ONLINE_FAV];
+  int n = loadLines(FAV_ONL_PATH, lines, MAX_ONLINE_FAV);
+  s->favOnlineCount = 0;
+  for (int i = 0; i < n; i++) {
+    if (lineToSong(lines[i], s->favOnline[s->favOnlineCount])) s->favOnlineCount++;
+  }
 }
 
 static void refreshPlaylists(MusicState* s) {
   refreshFavCache(s);
   s->plCount = 0;
-  s->playlists[0].path = FAV_PL_PATH;
-  s->playlists[0].name = "我喜欢";
-  s->playlists[0].count = s->favCount;
-  s->plCount = 1;
+  s->playlists[s->plCount].path = FAV_PL_PATH;
+  s->playlists[s->plCount].name = "我喜欢";
+  s->playlists[s->plCount].count = s->favCount;
+  s->playlists[s->plCount].onlineFav = 0;
+  s->plCount++;
+  s->playlists[s->plCount].path = FAV_ONL_PATH;
+  s->playlists[s->plCount].name = "在线收藏";
+  s->playlists[s->plCount].count = s->favOnlineCount;
+  s->playlists[s->plCount].onlineFav = 1;
+  s->plCount++;
 
   String found[MAX_PLAYLISTS];
   int fn = 0;
@@ -229,6 +318,7 @@ static void refreshPlaylists(MusicState* s) {
     s->playlists[s->plCount].path = found[i];
     s->playlists[s->plCount].name = prettyName(found[i]);
     s->playlists[s->plCount].count = loadM3uTracks(found[i], tmp, MAX_PL_TRACKS);
+    s->playlists[s->plCount].onlineFav = 0;
     s->plCount++;
   }
 }
@@ -237,7 +327,8 @@ static void openPlaylistDetail(MusicState* s, int plIdx) {
   if (plIdx < 0 || plIdx >= s->plCount) return;
   s->openPl = plIdx;
   s->firstPlTrack = 0;
-  s->plTrackCount = loadM3uTracks(s->playlists[plIdx].path, s->plTracks, MAX_PL_TRACKS);
+  if (s->playlists[plIdx].onlineFav) s->plTrackCount = s->favOnlineCount;
+  else s->plTrackCount = loadM3uTracks(s->playlists[plIdx].path, s->plTracks, MAX_PL_TRACKS);
   s->playlists[plIdx].count = s->plTrackCount;
 }
 
@@ -252,14 +343,19 @@ static void* musicCreate() {
   p.begin("music", true);
   uint8_t v = p.getUChar("vol", 70);
   uint8_t m = p.getUChar("mode", PM_LOOP);
+  s->source = p.getUChar("src", SRC_NETEASE);
   p.end();
   if (v > 100) v = 70;
   if (m > PM_SEQ) m = PM_LOOP;
+  if (s->source >= SRC_COUNT) s->source = SRC_NETEASE;
   musicSetVolume(v);
   s->mode = (PlayMode)m;
 
   refreshLocalTracks(s);
   refreshPlaylists(s);
+  s->searchHistCount = loadLines(SEARCH_HIST, s->searchHist, MAX_HIST);
+  s->playHistCount = loadLines(PLAY_HIST, s->playHist, MAX_HIST);
+
   MusicInfo info;
   musicGetInfo(info);
   s->prevPlayState = info.state;
@@ -280,9 +376,17 @@ static void musicDestroy(void* p) {
   pr.begin("music", false);
   pr.putUChar("vol", musicGetVolume());
   pr.putUChar("mode", (uint8_t)s->mode);
+  pr.putUChar("src", s->source);
   pr.end();
   delete s;
 }
+
+static void addPlayHistory(MusicState* s, const OnlineSong& sg) {
+  recordHistory(PLAY_HIST, sg.name + " - " + sg.artist, MAX_HIST);
+  s->playHistCount = loadLines(PLAY_HIST, s->playHist, MAX_HIST);
+}
+
+static void playOnlineSong(MusicState* s, const OnlineSong& sg);
 
 static void playLocal(MusicState* s, int idx) {
   if (s->n <= 0) return;
@@ -290,9 +394,11 @@ static void playLocal(MusicState* s, int idx) {
   s->curIdx = idx;
   s->playSrc = PS_LOCAL;
   s->backView = MV_LOCAL;
+  s->hasCurSong = false;
   s->lastState = 255;
   s->prevPlayState = MUSIC_PLAYING;
   s->lastBucket = 0xFFFFFFFF;
+  s->lastSize = 0xFFFFFFFF;
   s->notice = "";
   musicPlay(s->tracks[idx].c_str());
   s->view = MV_PLAYER;
@@ -301,7 +407,7 @@ static void playLocal(MusicState* s, int idx) {
 static void playFromPlaylist(MusicState* s, int plIdx, int idx) {
   if (plIdx < 0 || plIdx >= s->plCount) return;
   if (s->openPl != plIdx) openPlaylistDetail(s, plIdx);
-  if (s->plTrackCount <= 0) { s->notice = "歌单暂无歌曲"; return; }
+  if (s->plTrackCount <= 0) return;
   idx = ((idx % s->plTrackCount) + s->plTrackCount) % s->plTrackCount;
   s->activePl = plIdx;
   s->curPlTrack = idx;
@@ -310,33 +416,48 @@ static void playFromPlaylist(MusicState* s, int plIdx, int idx) {
   s->lastState = 255;
   s->prevPlayState = MUSIC_PLAYING;
   s->lastBucket = 0xFFFFFFFF;
+  s->lastSize = 0xFFFFFFFF;
   s->notice = "";
+  if (s->playlists[plIdx].onlineFav) {
+    playOnlineSong(s, s->favOnline[idx]);
+    return;
+  }
   musicPlay(s->plTracks[idx].c_str());
+  s->hasCurSong = false;
   s->view = MV_PLAYER;
 }
 
-static void playOnline(MusicState* s, int idx) {
-  if (s->sn <= 0) return;
-  idx = ((idx % s->sn) + s->sn) % s->sn;
-  s->curOnline = idx;
+static void playOnlineSong(MusicState* s, const OnlineSong& sg) {
+  OnlineSong copy = sg;
+  String url = onlineResolveStream(copy);
+  if (url.length() == 0) {
+    s->notice = "无可用音源（版权限制）";
+    return;
+  }
+  s->curSong = copy;
+  s->hasCurSong = true;
   s->playSrc = PS_ONLINE;
-  s->backView = MV_ONLINE;
   s->lastState = 255;
   s->prevPlayState = MUSIC_PLAYING;
   s->lastBucket = 0xFFFFFFFF;
+  s->lastSize = 0xFFFFFFFF;
   s->notice = "";
-  const OnlineSong& sg = s->songs[idx];
-  String title = sg.name;
-  if (sg.artist.length()) title += " - " + sg.artist;
+  String title = copy.name;
+  if (copy.artist.length()) title += " - " + copy.artist;
   title = utf8Limit(title, 88);
-  String url = onlineStreamUrl(sg.id);
-  musicPlayStream(url.c_str(), title.c_str(), sg.durationMs);
+  musicPlayStream(url.c_str(), title.c_str(), copy.durationMs);
+  addPlayHistory(s, copy);
   s->view = MV_PLAYER;
 }
 
-static void toggleFavorite(MusicState* s, const String& trackPath) {
-  if (!sdReady()) { s->notice = "SD卡未挂载"; return; }
-  if (trackPath.length() == 0) return;
+static void playFromBrowse(MusicState* s, int idx) {
+  if (idx < 0 || idx >= s->bn) return;
+  s->backView = MV_BROWSE;
+  playOnlineSong(s, s->browseSongs[idx]);
+}
+
+static void toggleFavoriteLocal(MusicState* s, const String& trackPath) {
+  if (!sdReady() || trackPath.length() == 0) return;
   refreshFavCache(s);
   int found = -1;
   for (int i = 0; i < s->favCount; i++) {
@@ -345,39 +466,82 @@ static void toggleFavorite(MusicState* s, const String& trackPath) {
   if (found >= 0) {
     for (int i = found; i < s->favCount - 1; i++) s->favTracks[i] = s->favTracks[i + 1];
     s->favCount--;
-    if (saveM3uTracks(FAV_PL_PATH, s->favTracks, s->favCount)) {
-      s->notice = "已移出我喜欢";
-    }
+    s->notice = "已取消收藏";
   } else {
-    if (s->favCount >= MAX_PL_TRACKS) { s->notice = "我喜欢已满"; return; }
+    if (s->favCount >= MAX_PL_TRACKS) { s->notice = "收藏已满"; return; }
     s->favTracks[s->favCount++] = trackPath;
-    if (saveM3uTracks(FAV_PL_PATH, s->favTracks, s->favCount)) {
-      s->notice = "已加入我喜欢";
-    }
+    s->notice = "已收藏";
   }
-  s->playlists[0].count = s->favCount;
-  if (s->openPl == 0) openPlaylistDetail(s, 0);
+  saveM3uTracks(FAV_PL_PATH, s->favTracks, s->favCount);
+  refreshPlaylists(s);
 }
 
-static void removeTrackFromOpenPlaylist(MusicState* s, int idx) {
-  if (s->openPl < 0 || s->openPl >= s->plCount) return;
-  if (idx < 0 || idx >= s->plTrackCount) return;
-  for (int i = idx; i < s->plTrackCount - 1; i++) s->plTracks[i] = s->plTracks[i + 1];
-  s->plTrackCount--;
-  saveM3uTracks(s->playlists[s->openPl].path, s->plTracks, s->plTrackCount);
-  s->playlists[s->openPl].count = s->plTrackCount;
-  if (s->openPl == 0) refreshFavCache(s);
-  s->notice = "已从歌单移除";
+static void toggleFavoriteOnline(MusicState* s, const OnlineSong& sg) {
+  if (!sdReady()) return;
+  String line = songToLine(sg);
+  int found = -1;
+  for (int i = 0; i < s->favOnlineCount; i++) {
+    if (songToLine(s->favOnline[i]) == line) { found = i; break; }
+  }
+  if (found >= 0) {
+    for (int i = found; i < s->favOnlineCount - 1; i++) s->favOnline[i] = s->favOnline[i + 1];
+    s->favOnlineCount--;
+    s->notice = "已取消在线收藏";
+  } else {
+    if (s->favOnlineCount >= MAX_ONLINE_FAV) { s->notice = "收藏已满"; return; }
+    s->favOnline[s->favOnlineCount++] = sg;
+    s->notice = "已收藏在线歌曲";
+  }
+  String lines[MAX_ONLINE_FAV];
+  for (int i = 0; i < s->favOnlineCount; i++) lines[i] = songToLine(s->favOnline[i]);
+  saveLines(FAV_ONL_PATH, lines, s->favOnlineCount);
+  refreshPlaylists(s);
+}
+
+static bool isOnlineFav(const MusicState* s, const OnlineSong& sg) {
+  String line = songToLine(sg);
+  for (int i = 0; i < s->favOnlineCount; i++) {
+    if (songToLine(s->favOnline[i]) == line) return true;
+  }
+  return false;
+}
+
+static bool isTrackSaved(const MusicState* s, const String& path) {
+  for (int i = 0; i < s->n; i++) if (s->tracks[i] == path) return true;
+  return false;
+}
+
+static bool isFavTrack(const MusicState* s, const String& path) {
+  for (int i = 0; i < s->favCount; i++) if (s->favTracks[i] == path) return true;
+  return false;
+}
+
+static void startDownloadSong(MusicState* s, const OnlineSong& sg) {
+  if (!sdReady()) { s->notice = "SD卡未挂载"; return; }
+  if (!netConnected()) { s->notice = "未连接WiFi"; return; }
+  MusicDlInfo dl;
+  musicGetDownloadInfo(dl);
+  if (dl.state == DL_RUNNING) { s->notice = "已有下载任务"; return; }
+  String dest = makeDestPath(sg);
+  if (isTrackSaved(s, dest)) { s->notice = "文件已存在"; return; }
+  String url = onlineResolveStream(const_cast<OnlineSong&>(sg));
+  if (url.length() == 0) { s->notice = "无可用音源"; return; }
+  if (musicDownload(url.c_str(), dest.c_str())) {
+    s->notice = "";
+    s->lastDlState = DL_RUNNING;
+    s->lastDlBucket = 0xFFFFFFFF;
+  } else {
+    s->notice = "下载启动失败";
+  }
 }
 
 static void stepTrack(MusicState* s, int dir, bool isAutoEnd) {
   if (isAutoEnd && s->mode == PM_SINGLE) {
-    if (s->playSrc == PS_ONLINE && s->curOnline >= 0) playOnline(s, s->curOnline);
+    if (s->playSrc == PS_ONLINE && s->hasCurSong) playOnlineSong(s, s->curSong);
     else if (s->playSrc == PS_PLAYLIST && s->activePl >= 0) playFromPlaylist(s, s->activePl, s->curPlTrack);
     else if (s->curIdx >= 0) playLocal(s, s->curIdx);
     return;
   }
-
   auto pickNext = [&](int cur, int count) -> int {
     if (count <= 0) return -1;
     if (s->mode == PM_SHUFFLE && count > 1) {
@@ -388,422 +552,413 @@ static void stepTrack(MusicState* s, int dir, bool isAutoEnd) {
     if (isAutoEnd && s->mode == PM_SEQ && cur + dir >= count) return -1;
     return cur + dir;
   };
-
-  if (s->playSrc == PS_ONLINE && s->sn > 0) {
-    int cur = s->curOnline < 0 ? 0 : s->curOnline;
-    int nxt = pickNext(cur, s->sn);
-    if (nxt >= 0) playOnline(s, nxt);
+  if (s->playSrc == PS_ONLINE && s->hasCurSong) {
+    // 在线列表按当前页顺序切歌；浏览列表按浏览顺序切歌
+    if (s->backView == MV_BROWSE && s->bn > 0) {
+      int cur = -1;
+      for (int i = 0; i < s->bn; i++) {
+        if (s->browseSongs[i].name == s->curSong.name &&
+            s->browseSongs[i].artist == s->curSong.artist) { cur = i; break; }
+      }
+      int nxt = pickNext(cur < 0 ? 0 : cur, s->bn);
+      if (nxt >= 0) { playFromBrowse(s, nxt); return; }
+    }
+    if (s->sn > 0) {
+      int cur = -1;
+      for (int i = 0; i < s->sn; i++) {
+        if (s->songs[i].name == s->curSong.name &&
+            s->songs[i].artist == s->curSong.artist) { cur = i; break; }
+      }
+      int nxt = pickNext(cur < 0 ? 0 : cur, s->sn);
+      if (nxt >= 0) { s->backView = MV_ONLINE; playOnlineSong(s, s->songs[nxt]); return; }
+    }
+    if (s->favOnlineCount > 0) {
+      int nxt = pickNext(0, s->favOnlineCount);
+      if (nxt >= 0) { s->backView = MV_PLAYLIST; playOnlineSong(s, s->favOnline[nxt]); }
+    }
     return;
   }
   if (s->playSrc == PS_PLAYLIST && s->activePl >= 0) {
     String tmp[MAX_PL_TRACKS];
-    int cnt = loadM3uTracks(s->playlists[s->activePl].path, tmp, MAX_PL_TRACKS);
+    int cnt = s->playlists[s->activePl].onlineFav ? s->favOnlineCount
+              : loadM3uTracks(s->playlists[s->activePl].path, tmp, MAX_PL_TRACKS);
     if (cnt > 0) {
-      int cur = s->curPlTrack < 0 ? 0 : s->curPlTrack;
-      int nxt = pickNext(cur, cnt);
+      int nxt = pickNext(s->curPlTrack < 0 ? 0 : s->curPlTrack, cnt);
       if (nxt >= 0) playFromPlaylist(s, s->activePl, nxt);
     }
     return;
   }
   if (s->n > 0) {
-    int cur = s->curIdx < 0 ? 0 : s->curIdx;
-    int nxt = pickNext(cur, s->n);
+    int nxt = pickNext(s->curIdx < 0 ? 0 : s->curIdx, s->n);
     if (nxt >= 0) playLocal(s, nxt);
   }
 }
 
-static void startDownloadSong(MusicState* s, int idx) {
-  if (idx < 0 || idx >= s->sn) return;
-  if (!sdReady()) { s->notice = "SD卡未挂载，无法下载"; return; }
-  if (!netConnected()) { s->notice = "未连接WiFi，无法下载"; return; }
-  MusicDlInfo dl;
-  musicGetDownloadInfo(dl);
-  if (dl.state == DL_RUNNING) { s->notice = "已有歌曲正在下载"; return; }
-
-  const OnlineSong& sg = s->songs[idx];
-  String dest = makeDestPath(sg);
-  if (isTrackSaved(s, dest)) {
-    s->notice = "已存在: " + prettyName(dest);
+// ------------------------- 绘制工具 -------------------------
+// 长文本按字符缓慢往返滚动；短文本直接显示，绝不粗暴省略关键信息
+static void drawScrollText(Canvas& c, const String& text, int16_t x, int16_t baseline,
+                           int16_t maxW, TextFont font, int tick) {
+  if (txtWidth(c, text.c_str(), font) <= maxW) {
+    txtDraw(c, x, baseline, text.c_str(), font);
     return;
   }
-  String url = onlineStreamUrl(sg.id);
-  if (musicDownload(url.c_str(), dest.c_str())) {
-    s->notice = "开始下载: " + sg.name;
-    s->lastDlState = DL_RUNNING;
-    s->lastDlBucket = 0xFFFFFFFF;
-  } else {
-    s->notice = "启动下载失败";
+  // 计算最大可显示字符数
+  int p = 0, fitChars = 0;
+  while (p < (int)text.length()) {
+    uint32_t cp;
+    int k = utf8Next(text.c_str() + p, cp);
+    if (k <= 0) break;
+    if (txtWidth(c, text.substring(0, p + k).c_str(), font) > maxW) break;
+    p += k;
+    fitChars++;
   }
+  int totalChars = utf8Len(text.c_str());
+  int span = totalChars - fitChars;
+  if (span < 1) { txtDraw(c, x, baseline, txtEllipsize(c, text, maxW, font).c_str(), font); return; }
+  int cycle = span * 2 + 10;
+  int pos = (tick / 3) % cycle;
+  if (pos > span + 10) pos = cycle - pos;
+  if (pos > span) pos = span;
+  int q = 0;
+  for (int i = 0; i < pos; i++) {
+    uint32_t cp;
+    int k = utf8Next(text.c_str() + q, cp);
+    if (k <= 0) break;
+    q += k;
+  }
+  txtDraw(c, x, baseline, txtEllipsize(c, text.substring(q), maxW, font).c_str(), font);
 }
 
-// ------------------------- 绘制 -------------------------
-// 简洁布局：列表页 = 顶部 3 个标签 + 4 行列表 + 底部提示
-//           播放页 = 返回/来源 + 标题信息 + 进度条 + 3 个主控 + 4 个功能键
-static const int TAB_Y = 17, TAB_H = 24;
-static const int ROW_H = 30, ROW_GAP = 4;
-
-static void drawTabs(Canvas& c, MView view) {
+static void drawTabs(Canvas& c, MView view, bool downloading) {
   const char* names[3] = {"本地", "歌单", "在线"};
   int sel = (view == MV_LOCAL) ? 0 : (view == MV_PLAYLIST ? 1 : 2);
   for (int i = 0; i < 3; i++) {
-    int x = 4 + i * 65;
+    int x = 4 + i * 64;
     if (i == sel) {
-      c.fillRoundRect(x, TAB_Y, 62, TAB_H, 6, 1);
-      txtCenter(c, x + 31, TAB_Y + 17, names[i], TF_SMALL, 0);
+      c.fillRect(x, TAB_Y + TAB_H - 2, 60, 2, 1);
+      txtCenter(c, x + 30, TAB_Y + 16, names[i], TF_SMALL);
     } else {
-      c.drawRoundRect(x, TAB_Y, 62, TAB_H, 6, 1);
-      txtCenter(c, x + 31, TAB_Y + 17, names[i], TF_SMALL, 1);
+      txtCenter(c, x + 30, TAB_Y + 16, names[i], TF_SMALL);
     }
   }
+  if (downloading) {
+    MusicDlInfo dl;
+    musicGetDownloadInfo(dl);
+    int pct = dl.total > 0 ? (int)((uint64_t)dl.bytes * 100 / dl.total) : -1;
+    char b[16];
+    if (pct >= 0) snprintf(b, sizeof(b), "↓%d%%", pct > 100 ? 100 : pct);
+    else snprintf(b, sizeof(b), "↓%luk", (unsigned long)(dl.bytes / 1024));
+    txtRight(c, 196, TAB_Y + 16, b, TF_SMALL);
+  }
+  c.drawLine(0, 40, SCR_W - 1, 40, 1);
 }
 
-static void drawBottomFooter(Canvas& c, MusicState* s, const char* defaultTip) {
-  MusicDlInfo dl;
-  musicGetDownloadInfo(dl);
-  if (dl.state == DL_RUNNING) {
-    char b[48];
-    if (dl.total > 0) {
-      int pct = (int)((uint64_t)dl.bytes * 100 / dl.total);
-      if (pct > 100) pct = 100;
-      snprintf(b, sizeof(b), "下载中 %d%% (%luKB)", pct, (unsigned long)(dl.bytes / 1024));
-    } else {
-      snprintf(b, sizeof(b), "下载中 %luKB...", (unsigned long)(dl.bytes / 1024));
-    }
-    txtCenter(c, SCR_W / 2, 195, b, TF_SMALL);
-    return;
-  }
-  if (s->notice.length()) {
-    String m = txtEllipsize(c, s->notice, 192, TF_SMALL);
-    txtCenter(c, SCR_W / 2, 195, m.c_str(), TF_SMALL);
-    return;
-  }
-  txtCenter(c, SCR_W / 2, 195, defaultTip, TF_SMALL);
-}
-
-static void drawScrollBar(Canvas& c, int y0, int h, int rows, int total, int first) {
-  if (total <= rows) return;
-  c.drawRect(195, y0, 3, h, 1);
-  int th = h * rows / total;
-  if (th < 8) th = 8;
-  int maxFirst = total - rows;
-  int ty = y0 + (h - th) * first / (maxFirst > 0 ? maxFirst : 1);
-  c.fillRect(195, ty, 3, th, 1);
+static void drawSongRow(Canvas& c, int16_t y, int16_t h, const String& title,
+                        const String& sub, bool cur, int tick) {
+  if (cur) c.fillRect(0, y + 3, 3, h - 7, 1);
+  // 基线随行高按比例缩放，避免 30px 在线行与 34px 本地行文字挤压分隔线
+  int16_t titleBase = y + (h * 13) / 34;
+  int16_t subBase   = y + (h * 27) / 34;
+  String t = txtEllipsize(c, title, 166, TF_SMALL);
+  drawScrollText(c, cur ? title : t, 8, titleBase, 166, TF_SMALL, cur ? tick : 0);
+  String s = txtEllipsize(c, sub, 166, TF_SMALL);
+  txtDraw(c, 8, subBase, s.c_str(), TF_SMALL);
+  uiDivider(c, y + h - 1);
 }
 
 static void drawLocal(Canvas& c, MusicState* s) {
   if (s->n == 0) {
-    txtCenter(c, 100, 96, "暂无本地 MP3", TF_BODY);
-    txtCenter(c, 100, 122, sdReady() ? "把 .mp3 放到 SD 卡根目录" : "SD 卡未挂载", TF_SMALL);
-    txtCenter(c, 100, 146, "或到「在线」搜索下载", TF_SMALL);
-    drawBottomFooter(c, s, "点顶部「在线」");
+    txtCenter(c, SCR_W / 2, 100, "暂无本地 MP3", TF_BODY);
     return;
   }
-
-  int total = s->n;
-  if (s->firstL > total - LOC_ROWS) s->firstL = total > LOC_ROWS ? total - LOC_ROWS : 0;
+  if (s->firstL > s->n - LIST_ROWS) s->firstL = s->n > LIST_ROWS ? s->n - LIST_ROWS : 0;
   if (s->firstL < 0) s->firstL = 0;
-
   MusicInfo info;
   musicGetInfo(info);
-
-  for (int i = 0; i < LOC_ROWS; i++) {
+  for (int i = 0; i < LIST_ROWS; i++) {
     int idx = s->firstL + i;
-    if (idx >= total) break;
-    int y = LOC_Y0 + i * LOC_RH;
-    bool cur = (info.state != MUSIC_IDLE && !info.stream &&
-                String(info.path) == s->tracks[idx]);
-    c.drawRoundRect(4, y, 188, ROW_H, 6, 1);
-    char num[8];
-    snprintf(num, sizeof(num), "%02d", idx + 1);
-    int tx = 12;
-    if (cur) {
-      c.fillRoundRect(8, y + 7, 3, 16, 1, 1);
-      c.fillCircle(184, y + 15, 3, 1);
-      tx = 15;
-    }
-    txtDraw(c, tx, y + 20, num, TF_SMALL);
-    String nm = txtEllipsize(c, prettyName(s->tracks[idx]), cur ? 132 : 140, TF_BODY);
-    txtDraw(c, 36, y + 20, nm.c_str(), TF_BODY);
+    if (idx >= s->n) break;
+    int y = LIST_Y0 + i * LIST_RH;
+    bool cur = (info.state != MUSIC_IDLE && !info.stream && String(info.path) == s->tracks[idx]);
+    drawSongRow(c, y, LIST_RH, prettyName(s->tracks[idx]),
+                cur ? "播放中" : "本地", cur, s->marqueeTick);
   }
-  drawScrollBar(c, LOC_Y0, LOC_ROWS * LOC_RH - ROW_GAP, LOC_ROWS, total, s->firstL);
-  drawBottomFooter(c, s, "点歌名播放 · 上下翻页");
+  uiScrollBar(c, LIST_Y0, LIST_ROWS * LIST_RH, s->n, LIST_ROWS, s->firstL);
 }
 
 static void drawPlaylist(Canvas& c, MusicState* s) {
   if (s->openPl < 0) {
-    int total = s->plCount;
-    if (s->firstPl > total - PL_ROWS) s->firstPl = total > PL_ROWS ? total - PL_ROWS : 0;
-    if (s->firstPl < 0) s->firstPl = 0;
-
-    for (int i = 0; i < PL_ROWS; i++) {
+    if (s->firstPl > s->plCount - LIST_ROWS) s->firstPl = s->plCount > LIST_ROWS ? s->plCount - LIST_ROWS : 0;
+    for (int i = 0; i < LIST_ROWS; i++) {
       int idx = s->firstPl + i;
-      if (idx >= total) break;
-      int y = PL_Y0 + i * PL_RH;
+      if (idx >= s->plCount) break;
+      int y = LIST_Y0 + i * LIST_RH;
       const PlaylistEntry& pl = s->playlists[idx];
       bool cur = (s->playSrc == PS_PLAYLIST && s->activePl == idx);
-      c.drawRoundRect(4, y, 188, ROW_H, 6, 1);
-      int tx = 12;
-      if (cur) { c.fillRoundRect(8, y + 7, 3, 16, 1, 1); tx = 15; }
-      String nm = txtEllipsize(c, pl.name, 128, TF_BODY);
-      txtDraw(c, tx, y + 20, nm.c_str(), TF_BODY);
+      if (cur) c.fillRect(0, y + 3, 3, LIST_RH - 7, 1);
+      String nm = txtEllipsize(c, pl.name, 130, TF_BODY);
+      txtDraw(c, 8, y + 20, nm.c_str(), TF_BODY);
       char cntb[16];
-      snprintf(cntb, sizeof(cntb), "%d 首", pl.count);
-      txtRight(c, 184, y + 20, cntb, TF_SMALL);
+      snprintf(cntb, sizeof(cntb), "%d", pl.count);
+      txtRight(c, 192, y + 20, cntb, TF_SMALL);
+      uiDivider(c, y + LIST_RH - 1);
     }
-    drawScrollBar(c, PL_Y0, PL_ROWS * PL_RH - ROW_GAP, PL_ROWS, total, s->firstPl);
-    drawBottomFooter(c, s, "点歌单进入 · /music/*.m3u");
+    uiScrollBar(c, LIST_Y0, LIST_ROWS * LIST_RH, s->plCount, LIST_ROWS, s->firstPl);
     return;
   }
+  // 歌单详情
+  txtDraw(c, 8, 33, "<", TF_BODY);
+  String hdr = txtEllipsize(c, s->playlists[s->openPl].name, 160, TF_SMALL);
+  txtDraw(c, 30, 32, hdr.c_str(), TF_SMALL);
+  c.drawLine(0, 40, SCR_W - 1, 40, 1);
 
-  // 歌单详情：顶部返回 + 歌名，下面 4 行（歌名 + 移出）
-  const PlaylistEntry& pl = s->playlists[s->openPl];
-  c.drawRoundRect(4, 17, 48, 24, 6, 1);
-  txtCenter(c, 28, 34, "返回", TF_SMALL);
-  String hdr = pl.name + " (" + String(s->plTrackCount) + ")";
-  hdr = txtEllipsize(c, hdr, 134, TF_SMALL);
-  txtDraw(c, 58, 35, hdr.c_str(), TF_SMALL);
-
-  if (s->plTrackCount == 0) {
-    txtCenter(c, 100, 102, "歌单还是空的", TF_BODY);
-    txtCenter(c, 100, 128, "播放时点「收藏」加入", TF_SMALL);
-    drawBottomFooter(c, s, "点左上角返回");
-    return;
-  }
-
+  bool onlinePl = s->playlists[s->openPl].onlineFav != 0;
   int total = s->plTrackCount;
-  if (s->firstPlTrack > total - PLD_ROWS) s->firstPlTrack = total > PLD_ROWS ? total - PLD_ROWS : 0;
-  if (s->firstPlTrack < 0) s->firstPlTrack = 0;
-
-  MusicInfo info;
-  musicGetInfo(info);
-
-  for (int i = 0; i < PLD_ROWS; i++) {
+  if (s->firstPlTrack > total - LIST_ROWS) s->firstPlTrack = total > LIST_ROWS ? total - LIST_ROWS : 0;
+  for (int i = 0; i < LIST_ROWS; i++) {
     int idx = s->firstPlTrack + i;
     if (idx >= total) break;
-    int y = PLD_Y0 + i * PLD_RH;
-    bool cur = (info.state != MUSIC_IDLE && !info.stream &&
-                String(info.path) == s->plTracks[idx]);
-    c.drawRoundRect(4, y, 136, ROW_H, 6, 1);
-    int tx = 12;
-    if (cur) { c.fillRoundRect(8, y + 7, 3, 16, 1, 1); tx = 15; }
-    String nm = txtEllipsize(c, prettyName(s->plTracks[idx]), cur ? 118 : 124, TF_BODY);
-    txtDraw(c, tx, y + 20, nm.c_str(), TF_BODY);
-
-    c.drawRoundRect(144, y, 48, ROW_H, 6, 1);
-    txtCenter(c, 168, y + 20, "移出", TF_SMALL);
+    int y = LIST_Y0 + i * LIST_RH;
+    String title, sub;
+    if (onlinePl) {
+      title = s->favOnline[idx].name;
+      sub = s->favOnline[idx].artist + " · " + fmtTime(s->favOnline[idx].durationMs / 1000);
+    } else {
+      title = prettyName(s->plTracks[idx]);
+      sub = "本地";
+    }
+    drawSongRow(c, y, LIST_RH, title, sub, false, 0);
   }
-  drawScrollBar(c, PLD_Y0, PLD_ROWS * PLD_RH - ROW_GAP, PLD_ROWS, total, s->firstPlTrack);
-  drawBottomFooter(c, s, "点歌名播放 · 右侧移出");
+  uiScrollBar(c, LIST_Y0, LIST_ROWS * LIST_RH, total, LIST_ROWS, s->firstPlTrack);
 }
 
 static void drawOnline(Canvas& c, MusicState* s) {
-  c.drawRoundRect(4, 46, 188, 24, 6, 1);
-  String kw = s->keyword.length() ? ("搜: " + s->keyword) : String("搜索歌曲 / 歌手");
-  kw = txtEllipsize(c, kw, 172, TF_SMALL);
-  txtDraw(c, 12, 63, kw.c_str(), TF_SMALL);
+  // 顶部标签栏（drawTabs）占 16..40，此处从 44 开始，绝不与之重叠
+  // 第一行：音源 + 搜索框
+  String src = String(sourceName(s->source)) + ">";
+  uiOutlined(c, 4, 44, 64, 22);
+  txtCenter(c, 36, 60, src.c_str(), TF_SMALL);
+  uiOutlined(c, 72, 44, 124, 22);
+  String kw = s->keyword.length() ? ("搜: " + s->keyword) : String("搜索歌曲");
+  txtDraw(c, 78, 60, txtEllipsize(c, kw, 112, TF_SMALL).c_str(), TF_SMALL);
 
-  if (s->ophase == OP_INPUT) {
-    txtCenter(c, 100, 106, "在线搜索与下载", TF_BODY);
-    txtCenter(c, 100, 130, "点上方搜索框输入关键词", TF_SMALL);
-    txtCenter(c, 100, 152, "支持拼音 · 下载到 /music", TF_SMALL);
-    drawBottomFooter(c, s, "需要先连接 WiFi");
-    return;
-  }
+  // 第二行：分页 + 历史
+  int pages = s->totalResults > 0 ? ((s->totalResults + PAGE_SIZE - 1) / PAGE_SIZE) : 1;
+  if (pages < 1) pages = 1;
+  for (int i = 0; i < 4; i++) uiOutlined(c, ROW4_X[i], 68, ROW4_W, 20, i == 1);
+  txtCenter(c, ROW4_X[0] + 22, 83, "<", TF_BODY);
+  char pg[16];
+  snprintf(pg, sizeof(pg), "%d/%d", s->page, pages);
+  txtCenter(c, ROW4_X[1] + 22, 83, pg, TF_SMALL);
+  txtCenter(c, ROW4_X[2] + 22, 83, ">", TF_BODY);
+  txtCenter(c, ROW4_X[3] + 22, 83, "历史", TF_SMALL);
+
   if (s->ophase == OP_SEARCHING) {
-    txtCenter(c, 100, 108, "正在搜索...", TF_BODY);
-    drawBottomFooter(c, s, "请稍候");
+    txtCenter(c, SCR_W / 2, 110, "搜索中...", TF_BODY);
     return;
   }
   if (s->ophase == OP_ERROR) {
-    txtCenter(c, 100, 106, "搜索失败", TF_BODY);
-    String e = txtEllipsize(c, s->oerr, 184, TF_SMALL);
-    txtCenter(c, 100, 130, e.c_str(), TF_SMALL);
-    txtCenter(c, 100, 152, "点搜索框重试", TF_SMALL);
-    drawBottomFooter(c, s, "检查 WiFi 连接");
+    txtCenter(c, SCR_W / 2, 104, "搜索失败", TF_BODY);
+    txtCenter(c, SCR_W / 2, 128, txtEllipsize(c, s->oerr, 184, TF_SMALL).c_str(), TF_SMALL);
     return;
   }
   if (s->sn <= 0) {
-    txtCenter(c, 100, 108, "未找到相关歌曲", TF_BODY);
-    txtCenter(c, 100, 132, "点上方搜索框换个关键词", TF_SMALL);
-    drawBottomFooter(c, s, "");
+    txtCenter(c, SCR_W / 2, 110, s->keyword.length() ? "无结果" : "输入关键词搜索", TF_BODY);
     return;
   }
-
-  int total = s->sn;
-  if (s->firstO > total - ONL_ROWS) s->firstO = total > ONL_ROWS ? total - ONL_ROWS : 0;
-  if (s->firstO < 0) s->firstO = 0;
-
   MusicInfo info;
   musicGetInfo(info);
-  MusicDlInfo dl;
-  musicGetDownloadInfo(dl);
-
   for (int i = 0; i < ONL_ROWS; i++) {
     int idx = s->firstO + i;
-    if (idx >= total) break;
+    if (idx >= s->sn) break;
     int y = ONL_Y0 + i * ONL_RH;
     const OnlineSong& sg = s->songs[idx];
-    String dest = makeDestPath(sg);
-    bool cur = (info.state != MUSIC_IDLE && info.stream && idx == s->curOnline);
-
-    c.drawRoundRect(4, y, 136, ROW_H, 6, 1);
-    int tx = 10;
-    if (cur) { c.fillRoundRect(8, y + 7, 3, 16, 1, 1); tx = 14; }
-    String line = sg.name;
-    if (sg.artist.length()) line += " - " + sg.artist;
-    line = txtEllipsize(c, line, cur ? 120 : 126, TF_SMALL);
-    txtDraw(c, tx, y + 19, line.c_str(), TF_SMALL);
-
-    bool saved = isTrackSaved(s, dest);
-    bool isThisDl = (dl.state == DL_RUNNING && String(dl.path) == dest);
-    if (saved) {
-      c.fillRoundRect(144, y, 48, ROW_H, 6, 1);
-      txtCenter(c, 168, y + 19, "已存", TF_SMALL, 0);
-    } else {
-      c.drawRoundRect(144, y, 48, ROW_H, 6, 1);
-      if (isThisDl) {
-        if (dl.total > 0) {
-          int pct = (int)((uint64_t)dl.bytes * 100 / dl.total);
-          char b[12];
-          snprintf(b, sizeof(b), "%d%%", pct > 100 ? 100 : pct);
-          txtCenter(c, 168, y + 19, b, TF_SMALL);
-        } else {
-          txtCenter(c, 168, y + 19, "下..", TF_SMALL);
-        }
-      } else {
-        txtCenter(c, 168, y + 19, "下载", TF_SMALL);
-      }
-    }
+    bool cur = (info.state != MUSIC_IDLE && info.stream &&
+                s->hasCurSong && s->curSong.name == sg.name && s->curSong.artist == sg.artist);
+    String sub = sg.artist;
+    if (sg.album.length()) sub += " · " + sg.album;
+    if (sg.durationMs > 0) sub += "  " + fmtTime(sg.durationMs / 1000);
+    drawSongRow(c, y, ONL_RH, sg.name, txtEllipsize(c, sub, 174, TF_SMALL), cur, s->marqueeTick);
   }
-  drawScrollBar(c, ONL_Y0, ONL_ROWS * ONL_RH - ROW_GAP, ONL_ROWS, total, s->firstO);
-  drawBottomFooter(c, s, "点歌名播放 · 右侧下载");
+  uiScrollBar(c, ONL_Y0, ONL_ROWS * ONL_RH, s->sn, ONL_ROWS, s->firstO);
+}
+
+static void drawBrowse(Canvas& c, MusicState* s) {
+  txtDraw(c, 8, 32, "<", TF_BODY);
+  String hdr = txtEllipsize(c, s->browseTitle, 160, TF_SMALL);
+  txtDraw(c, 30, 32, hdr.c_str(), TF_SMALL);
+  c.drawLine(0, 40, SCR_W - 1, 40, 1);
+  if (s->bn == 0) {
+    txtCenter(c, SCR_W / 2, 100, "暂无曲目", TF_BODY);
+    return;
+  }
+  if (s->firstB > s->bn - LIST_ROWS) s->firstB = s->bn > LIST_ROWS ? s->bn - LIST_ROWS : 0;
+  for (int i = 0; i < LIST_ROWS; i++) {
+    int idx = s->firstB + i;
+    if (idx >= s->bn) break;
+    int y = LIST_Y0 + i * LIST_RH;
+    const OnlineSong& sg = s->browseSongs[idx];
+    String sub = sg.artist + "  " + fmtTime(sg.durationMs / 1000);
+    drawSongRow(c, y, LIST_RH, sg.name, sub, false, 0);
+  }
+  uiScrollBar(c, LIST_Y0, LIST_ROWS * LIST_RH, s->bn, LIST_ROWS, s->firstB);
+}
+
+static void drawLyrics(Canvas& c, MusicState* s) {
+  txtDraw(c, 8, 32, "<", TF_BODY);
+  String hdr = txtEllipsize(c, s->lyricsTitle, 160, TF_SMALL);
+  txtDraw(c, 30, 32, hdr.c_str(), TF_SMALL);
+  c.drawLine(0, 40, SCR_W - 1, 40, 1);
+  if (s->lyrics.length() == 0) {
+    txtCenter(c, SCR_W / 2, 100, "暂无歌词", TF_BODY);
+    return;
+  }
+  if (!s->lyricsWrapped) {
+    s->lyricsView.wrap(c, s->lyrics, 190, TF_SMALL);
+    s->lyricsWrapped = true;
+  }
+  s->lyricsView.draw(c, 4, 42, 196, 156, 15, TF_SMALL);
 }
 
 static void drawPlayer(Canvas& c, MusicState* s) {
   MusicInfo info;
   musicGetInfo(info);
 
-  String title;
-  if (info.stream) {
-    title = info.title[0] ? String(info.title) : String("在线音乐");
-  } else if (info.path[0]) {
-    title = prettyName(String(info.path));
-  } else {
-    title = "未播放";
-  }
+  txtDraw(c, 8, 32, "<", TF_BODY);
+  txtRight(c, 160, 32, info.stream ? sourceName(s->curSong.source) : "本地", TF_SMALL);
+  if (s->hasCurSong && s->curSong.album.length())
+    txtRight(c, 196, 32, "词", TF_SMALL);
+  c.drawLine(0, 40, SCR_W - 1, 40, 1);
 
-  // 顶部：返回按钮 + 来源标签
-  c.drawRoundRect(4, 17, 48, 24, 6, 1);
-  txtCenter(c, 28, 34, "返回", TF_SMALL);
-  txtRight(c, 196, 34, info.stream ? "在线" : "本地", TF_SMALL);
+  String title = info.stream ? String(info.title) : (info.path[0] ? prettyName(String(info.path)) : String("未播放"));
+  drawScrollText(c, title, 6, 60, 188, TF_BODY, s->marqueeTick);
 
-  String tMain = txtEllipsize(c, title, 188, TF_BODY);
-  txtDraw(c, 4, 57, tMain.c_str(), TF_BODY);
+  char st[48];
+  if (info.state == MUSIC_ERROR) snprintf(st, sizeof(st), "无法播放(网络/版权)");
+  else if (info.state == MUSIC_PAUSED) snprintf(st, sizeof(st), "已暂停");
+  else if (info.state == MUSIC_PLAYING) {
+    if (info.kbps) snprintf(st, sizeof(st), "%u kbps  %u Hz  音量%u%%", (unsigned)info.kbps,
+                            (unsigned)info.rate, (unsigned)info.volume);
+    else snprintf(st, sizeof(st), "缓冲中...  音量%u%%", (unsigned)info.volume);
+  } else snprintf(st, sizeof(st), "已停止");
+  txtDraw(c, 6, 76, txtEllipsize(c, String(st), 188, TF_SMALL).c_str(), TF_SMALL);
 
-  // 状态行：播放状态/码率 + 音量
-  char base[40];
-  if (info.state == MUSIC_ERROR) {
-    snprintf(base, sizeof(base), "%s", info.stream ? "无法播放(网络/版权)" : "解码失败");
-  } else if (info.state == MUSIC_PAUSED) {
-    snprintf(base, sizeof(base), "已暂停");
-  } else if (info.state == MUSIC_PLAYING) {
-    if (info.kbps) snprintf(base, sizeof(base), "%u kbps  %u Hz", (unsigned)info.kbps, (unsigned)info.rate);
-    else           snprintf(base, sizeof(base), "缓冲中...");
-  } else {
-    snprintf(base, sizeof(base), "已停止");
-  }
-  char sub[72];
-  snprintf(sub, sizeof(sub), "%s · 音量 %u%%", base, (unsigned)info.volume);
-  String tSub = txtEllipsize(c, String(sub), 190, TF_SMALL);
-  txtDraw(c, 4, 74, tSub.c_str(), TF_SMALL);
-
-  // 进度条与时间
-  const int px = 8, py = 80, pw = 184, ph = 7;
-  c.drawRoundRect(px, py, pw, ph, 3, 1);
-  uint32_t total = info.totalMs;
-  uint32_t elapsed = info.elapsedMs;
+  const int px = 6, py = 82, pw = 188, ph = 7;
+  c.drawRect(px, py, pw, ph, 1);
+  uint32_t total = info.totalMs, elapsed = info.elapsedMs;
   if (total > 0) {
     if (elapsed > total) elapsed = total;
     int fill = (int)((uint64_t)(pw - 4) * elapsed / total);
-    if (fill > 0) c.fillRoundRect(px + 2, py + 2, fill, ph - 4, 1, 1);
+    if (fill > 0) c.fillRect(px + 2, py + 2, fill, ph - 4, 1);
   }
   txtDraw(c, px, 102, fmtTime(elapsed / 1000).c_str(), TF_SMALL);
   txtRight(c, px + pw, 102, (total > 0 ? fmtTime(total / 1000) : String("--:--")).c_str(), TF_SMALL);
 
-  // 主控制：上一首 / 播放暂停 / 下一首
   bool playing = (info.state == MUSIC_PLAYING);
-  c.drawRoundRect(10, 109, 48, 44, 8, 1);
-  uiIcon(c, IC_PREV, 34, 131, 1);
-  c.fillRoundRect(70, 106, 60, 50, 12, 1);
-  uiIcon(c, playing ? IC_PAUSE : IC_PLAY, 100, 131, 0);
-  c.drawRoundRect(142, 109, 48, 44, 8, 1);
-  uiIcon(c, IC_NEXT, 166, 131, 1);
+  c.drawRoundRect(8, 108, 50, 36, UI_RADIUS, 1);  uiIcon(c, IC_PREV, 33, 126, 1);
+  c.fillRoundRect(70, 106, 60, 40, UI_RADIUS, 1); uiIcon(c, playing ? IC_PAUSE : IC_PLAY, 100, 126, 0);
+  c.drawRoundRect(142, 108, 50, 36, UI_RADIUS, 1); uiIcon(c, IC_NEXT, 167, 126, 1);
 
-  // 功能键：音量- / 音量+ / 模式 / 收藏或下载
-  const int by = 162, bh = 30, bw = 44;
-  c.drawRoundRect(4, by, bw, bh, 6, 1);
-  c.fillRect(20, by + 14, 12, 2, 1);
-  c.drawRoundRect(52, by, bw, bh, 6, 1);
-  c.fillRect(68, by + 14, 12, 2, 1);
-  c.fillRect(73, by + 9, 2, 12, 1);
-  c.drawRoundRect(100, by, bw, bh, 6, 1);
-  txtCenter(c, 122, by + 20, playModeLabel(s->mode), TF_SMALL);
+  // 功能行 1：音量- / 音量+ / 模式 / 收藏
+  for (int i = 0; i < 4; i++) uiOutlined(c, ROW4_X[i], 150, ROW4_W, 22);
+  txtCenter(c, ROW4_X[0] + 22, 166, "−", TF_BODY);
+  txtCenter(c, ROW4_X[1] + 22, 166, "+", TF_BODY);
+  txtCenter(c, ROW4_X[2] + 22, 166, playModeLabel(s->mode), TF_SMALL);
+  bool fav = info.stream ? (s->hasCurSong && isOnlineFav(s, s->curSong))
+                         : (info.path[0] && isFavTrack(s, String(info.path)));
+  if (fav) c.fillRect(ROW4_X[3], 150, ROW4_W, 22, 1);
+  uiIconScaled(c, IC_HEART, ROW4_X[3] + 16, 153, 12, fav ? 0 : 1);
 
-  if (info.stream && s->curOnline >= 0 && s->curOnline < s->sn) {
-    MusicDlInfo dl;
-    musicGetDownloadInfo(dl);
-    String dest = makeDestPath(s->songs[s->curOnline]);
-    bool saved = isTrackSaved(s, dest);
-    bool isThisDl = (dl.state == DL_RUNNING && String(dl.path) == dest);
-    if (saved) {
-      c.fillRoundRect(148, by, bw, bh, 6, 1);
-      txtCenter(c, 170, by + 20, "已存", TF_SMALL, 0);
-    } else {
-      c.drawRoundRect(148, by, bw, bh, 6, 1);
-      char db[12];
-      if (isThisDl) {
-        if (dl.total > 0) {
-          int pct = (int)((uint64_t)dl.bytes * 100 / dl.total);
-          snprintf(db, sizeof(db), "%d%%", pct > 100 ? 100 : pct);
-        } else {
-          snprintf(db, sizeof(db), "下..");
-        }
-        txtCenter(c, 170, by + 20, db, TF_SMALL);
-      } else {
-        txtCenter(c, 170, by + 20, "下载", TF_SMALL);
-      }
-    }
-  } else {
-    bool fav = (!info.stream && info.path[0] && isFavTrack(s, String(info.path)));
-    if (fav) {
-      c.fillRoundRect(148, by, bw, bh, 6, 1);
-      txtCenter(c, 170, by + 20, "已藏", TF_SMALL, 0);
-    } else {
-      c.drawRoundRect(148, by, bw, bh, 6, 1);
-      txtCenter(c, 170, by + 20, "收藏", TF_SMALL);
-    }
+  // 功能行 2：下载 / 歌词 / 专辑 / 歌手（每键 >=40x20）
+  const char* acts[4] = {"下载", "歌词", "专辑", "歌手"};
+  for (int i = 0; i < 4; i++) {
+    uiOutlined(c, ROW4_X[i], 176, ROW4_W, 22);
+    txtCenter(c, ROW4_X[i] + 22, 192, acts[i], TF_SMALL);
   }
 }
 
 static void musicDraw(void* p, Canvas& c) {
   MusicState* s = (MusicState*)p;
   c.fillScreen(0);
-  if (s->kb.isOpen()) {
-    s->kb.draw(c);
-    return;
-  }
-  if (s->view == MV_PLAYER) {
-    drawPlayer(c, s);
-    return;
-  }
-  if (s->view == MV_PLAYLIST && s->openPl >= 0) {   // 歌单详情自带顶部栏，不画标签
-    drawPlaylist(c, s);
-    return;
-  }
-  drawTabs(c, s->view);
+  if (s->kb.isOpen()) { s->kb.draw(c); return; }
+  MusicDlInfo dl;
+  musicGetDownloadInfo(dl);
+  if (s->view == MV_PLAYER) { drawPlayer(c, s); return; }
+  if (s->view == MV_BROWSE) { drawBrowse(c, s); return; }
+  if (s->view == MV_LYRICS) { drawLyrics(c, s); return; }
+  drawTabs(c, s->view, dl.state == DL_RUNNING);
   if (s->view == MV_LOCAL) drawLocal(c, s);
   else if (s->view == MV_PLAYLIST) drawPlaylist(c, s);
   else drawOnline(c, s);
+  if (s->notice.length()) {
+    txtCenter(c, SCR_W / 2, 197, txtEllipsize(c, s->notice, 190, TF_SMALL).c_str(), TF_SMALL);
+  }
+}
+
+// ------------------------- 搜索 / 浏览 / 歌词动作 -------------------------
+static void doSearch(MusicState* s) {
+  if (!netConnected()) { s->oerr = "未连接 WiFi"; s->ophase = OP_ERROR; return; }
+  recordHistory(SEARCH_HIST, s->keyword, MAX_HIST);
+  s->searchHistCount = loadLines(SEARCH_HIST, s->searchHist, MAX_HIST);
+  s->page = 1;
+  s->firstO = 0;
+  s->ophase = OP_SEARCHING;
+}
+
+static void doSearchPage(MusicState* s, int page) {
+  if (!netConnected()) { s->oerr = "未连接 WiFi"; s->ophase = OP_ERROR; return; }
+  if (page < 1) page = 1;
+  if (s->totalResults > 0) {
+    int maxPage = (s->totalResults + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (page > maxPage) page = maxPage;
+  }
+  s->page = page;
+  s->firstO = 0;
+  s->ophase = OP_SEARCHING;
+}
+
+static void loadLyricsFor(MusicState* s) {
+  if (!netConnected() || !s->hasCurSong) return;
+  s->lyrics = "";
+  String lrc;
+  if (onlineLyrics(s->curSong, lrc)) {
+    // 去掉 [mm:ss.xx] 时间标签，保留纯文本多行歌词（支持中/俄/日/英）
+    String clean;
+    int p = 0;
+    while (p < (int)lrc.length()) {
+      int nl = lrc.indexOf('\n', p);
+      if (nl < 0) nl = (int)lrc.length();
+      String line = lrc.substring(p, nl);
+      p = nl + 1;
+      while (line.length() && line[0] == '[') {
+        int close = line.indexOf(']');
+        if (close < 0) break;
+        line = line.substring(close + 1);
+      }
+      line.trim();
+      if (line.length()) { clean += line; clean += '\n'; }
+    }
+    s->lyrics = clean;
+  }
+  s->lyricsTitle = s->curSong.name;
+  s->lyricsView.reset();
+  s->lyricsWrapped = false;
+  s->lyricsBack = MV_PLAYER;
+  s->view = MV_LYRICS;
+}
+
+static void loadBrowse(MusicState* s, bool album) {
+  if (!s->hasCurSong || !netConnected()) { s->notice = "需要联网"; return; }
+  const OnlineSong& sg = s->curSong;
+  String id = album ? sg.albumId : sg.artistId;
+  if (!album && sg.source == SRC_NETEASE) id = sg.artist;  // 网易云按歌手名搜
+  if (id.length() == 0) { s->notice = album ? "无专辑信息" : "无歌手信息"; return; }
+  s->bn = album ? onlineAlbumTracks(sg.source, id, s->browseSongs, MAX_BROWSE)
+                : onlineArtistTracks(sg.source, id, s->browseSongs, MAX_BROWSE);
+  s->browseTitle = album ? sg.album : sg.artist;
+  s->firstB = 0;
+  s->browseBack = MV_PLAYER;
+  s->view = MV_BROWSE;
 }
 
 // ------------------------- 事件 -------------------------
@@ -820,7 +975,7 @@ static bool pollDownloadChanged(MusicState* s) {
       refreshLocalTracks(s);
       s->notice = "已保存: " + prettyName(String(dl.path));
     } else if (prev == DL_RUNNING && dl.state == DL_ERROR) {
-      s->notice = "下载失败";
+      s->notice = "下载失败（音源不可下载）";
     }
     return true;
   }
@@ -838,8 +993,14 @@ static bool pollPlaybackTick(MusicState* s) {
     changed = true;
   }
   s->prevPlayState = info.state;
-
   uint32_t bucket = (info.stream ? info.elapsedMs : info.pos) / 2000;
+  // 仅真正播放时才需要滚动字幕；且节流到每 3 个 tick（750ms）动一格。
+  // 绝不能对静态视图（如 MV_ONLINE）无条件 changed=true：局刷 0.3s 会占满主循环，
+  // 导致 touch.poll() 被饿死，表现为"切到在线页/点切换音源就卡住"。
+  if (info.state == MUSIC_PLAYING) {
+    s->marqueeTick++;
+    if ((s->marqueeTick % 3) == 0) changed = true;
+  }
   if (info.state != s->lastState || bucket != s->lastBucket ||
       info.size != s->lastSize || info.volume != s->lastVol) {
     s->lastState = info.state;
@@ -851,23 +1012,26 @@ static bool pollPlaybackTick(MusicState* s) {
   return changed;
 }
 
+static void openKeyboard(MusicState* s, bool hist) {
+  s->kbSearchHist = hist;
+  if (hist && s->searchHistCount > 0) s->kb.open("搜索历史", s->searchHist[0].c_str(), 60, false);
+  else s->kb.open("搜索歌曲", s->keyword.c_str(), 60, false);
+}
+
 static bool musicEvent(void* p, const Event& e) {
   MusicState* s = (MusicState*)p;
 
-  // 键盘优先
   if (s->kb.isOpen()) {
     int r = s->kb.handleEvent(e);
     if (r == 2) {
-      s->keyword = String(s->kb.text());
-      s->keyword.trim();
+      String v = String(s->kb.text());
+      v.trim();
       s->kb.close();
       s->notice = "";
-      if (s->keyword.length() == 0) {
-        s->ophase = OP_INPUT;
-      } else {
-        s->ophase = OP_SEARCHING;
-        s->firstO = 0;
+      if (v.length()) {
+        s->keyword = v;
         s->view = MV_ONLINE;
+        doSearch(s);
       }
       return true;
     }
@@ -876,18 +1040,32 @@ static bool musicEvent(void* p, const Event& e) {
   }
 
   if (e.type == Event::BACK) {
+    if (s->notice.length()) { s->notice = ""; return true; }
+    if (s->view == MV_LYRICS) { s->view = s->lyricsBack; return true; }
+    if (s->view == MV_BROWSE) { s->view = s->browseBack; return true; }
     if (s->view == MV_PLAYER) { s->view = s->backView; return true; }
     if (s->view == MV_PLAYLIST && s->openPl >= 0) { s->openPl = -1; return true; }
     return false;
   }
 
+  if (e.type == Event::TICK) {
+    bool changed = pollDownloadChanged(s);
+    if (pollPlaybackTick(s)) changed = true;
+    if (s->view == MV_ONLINE && s->ophase == OP_SEARCHING) {
+      int total = 0;
+      int got = onlineSearch(s->keyword, s->source, s->page, s->songs, MAX_ONLINE, &total);
+      s->sn = got;
+      s->totalResults = total;
+      s->firstO = 0;
+      s->ophase = (got > 0 || total == 0) ? OP_READY : OP_ERROR;
+      if (s->ophase == OP_ERROR) s->oerr = "请检查 API/Token";
+      changed = true;
+    }
+    return changed;
+  }
+
   // ---- 播放页 ----
   if (s->view == MV_PLAYER) {
-    if (e.type == Event::TICK) {
-      bool changed = pollDownloadChanged(s);
-      if (pollPlaybackTick(s)) changed = true;
-      return changed;
-    }
     if (e.type == Event::KEY || e.type == Event::KEY2) {
       uint8_t v = musicGetVolume();
       if (e.type == Event::KEY) musicSetVolume(v > 5 ? v - 5 : 0);
@@ -895,64 +1073,84 @@ static bool musicEvent(void* p, const Event& e) {
       s->lastVol = 255;
       return true;
     }
-    if (e.type == Event::CONFIRM) {
-      musicTogglePause();
-      s->lastState = 255;
-      return true;
-    }
+    if (e.type == Event::CONFIRM) { musicTogglePause(); s->lastState = 255; return true; }
     if (e.type != Event::TAP) return false;
 
-    // 左上角返回
-    if (e.x >= 4 && e.x < 52 && e.y >= 15 && e.y <= 43) {
-      s->view = s->backView;
-      return true;
+    if (e.y < 40) {
+      if (e.x < 40) { s->view = s->backView; return true; }
+      if (e.x >= 160) { loadLyricsFor(s); return true; }   // 顶部「词」
+      return false;
     }
-    // 主控制：上一首 / 暂停 / 下一首
-    if (e.y >= 104 && e.y <= 158) {
-      if (e.x >= 66 && e.x < 134) {
-        musicTogglePause();
-        s->lastState = 255;
-        return true;
-      }
+    if (e.y >= 104 && e.y <= 148) {
+      if (e.x >= 66 && e.x < 134) { musicTogglePause(); s->lastState = 255; return true; }
       stepTrack(s, e.x < 66 ? -1 : 1, false);
       return true;
     }
-    // 底部功能键：音量- / 音量+ / 模式 / 收藏或下载
-    if (e.y >= 160 && e.y < 196) {
-      if (e.x < 50) {
-        uint8_t v = musicGetVolume();
-        musicSetVolume(v > 5 ? v - 5 : 0);
-        s->lastVol = 255;
-        return true;
-      }
-      if (e.x < 98) {
-        uint8_t v = musicGetVolume();
-        musicSetVolume(v < 95 ? v + 5 : 100);
-        s->lastVol = 255;
-        return true;
-      }
-      if (e.x < 146) {
-        s->mode = (PlayMode)(((uint8_t)s->mode + 1) % 4);
-        s->notice = String("模式: ") + playModeLabel(s->mode);
-        return true;
-      }
-      MusicInfo info;
-      musicGetInfo(info);
-      if (info.stream && s->curOnline >= 0 && s->curOnline < s->sn) {
-        startDownloadSong(s, s->curOnline);
-      } else if (!info.stream && info.path[0]) {
-        toggleFavorite(s, String(info.path));
+    if (e.y >= 148 && e.y < 174) {
+      if (e.x < ROW4_MID[0]) { uint8_t v = musicGetVolume(); musicSetVolume(v > 5 ? v - 5 : 0); s->lastVol = 255; return true; }
+      if (e.x < ROW4_MID[1]) { uint8_t v = musicGetVolume(); musicSetVolume(v < 95 ? v + 5 : 100); s->lastVol = 255; return true; }
+      if (e.x < ROW4_MID[2]) { s->mode = (PlayMode)(((uint8_t)s->mode + 1) % 4); return true; }
+      MusicInfo info; musicGetInfo(info);
+      if (info.stream) { if (s->hasCurSong) toggleFavoriteOnline(s, s->curSong); }
+      else if (info.path[0]) toggleFavoriteLocal(s, String(info.path));
+      return true;
+    }
+    if (e.y >= 174 && e.y <= 199) {
+      MusicInfo info; musicGetInfo(info);
+      if (e.x < ROW4_MID[0]) {
+        if (s->hasCurSong) startDownloadSong(s, s->curSong);
+        else s->notice = "本地歌曲无需下载";
+      } else if (e.x < ROW4_MID[1]) {
+        loadLyricsFor(s);
+      } else if (e.x < ROW4_MID[2]) {
+        loadBrowse(s, true);
+      } else {
+        loadBrowse(s, false);
       }
       return true;
     }
     return false;
   }
 
-  // ---- 列表页：顶部 3 个标签（歌单详情页顶部是返回按钮，不按标签处理）----
-  if (e.type == Event::TAP && e.y >= 15 && e.y <= 43 &&
-      !(s->view == MV_PLAYLIST && s->openPl >= 0)) {
+  // ---- 歌词页 ----
+  if (s->view == MV_LYRICS) {
+    if (e.type == Event::SWIPE) {
+      s->lyricsView.scrollBy(e.dy < 0 ? 4 : -4);
+      return true;
+    }
+    if (e.type == Event::KEY)  { s->lyricsView.scrollBy(-5); return true; }
+    if (e.type == Event::KEY2) { s->lyricsView.scrollBy(5);  return true; }
+    if (e.type == Event::TAP) {
+      if (e.y < 40 && e.x < 40) { s->view = s->lyricsBack; return true; }
+      s->lyricsView.scrollBy(e.y > 110 ? 5 : -5);
+      return true;
+    }
+    return false;
+  }
+
+  // ---- 专辑/歌手浏览页 ----
+  if (s->view == MV_BROWSE) {
+    int maxFirst = s->bn > LIST_ROWS ? s->bn - LIST_ROWS : 0;
+    if (e.type == Event::SWIPE) {
+      s->firstB = constrain(s->firstB + (e.dy < 0 ? LIST_ROWS : -LIST_ROWS), 0, maxFirst);
+      return true;
+    }
+    if (e.type == Event::KEY)  { s->firstB = constrain(s->firstB - LIST_ROWS, 0, maxFirst); return true; }
+    if (e.type == Event::KEY2) { s->firstB = constrain(s->firstB + LIST_ROWS, 0, maxFirst); return true; }
+    if (e.type == Event::TAP) {
+      if (e.y < 40 && e.x < 40) { s->view = s->browseBack; return true; }
+      if (e.y < LIST_Y0 || e.y >= LIST_Y0 + LIST_ROWS * LIST_RH) return false;
+      int idx = s->firstB + (e.y - LIST_Y0) / LIST_RH;
+      if (idx >= 0 && idx < s->bn) playFromBrowse(s, idx);
+      return true;
+    }
+    return false;
+  }
+
+  // ---- 顶部标签（歌单/浏览详情页自带返回栏）----
+  if (e.type == Event::TAP && e.y >= 14 && e.y <= 40 && s->view != MV_BROWSE) {
     s->notice = "";
-    MView target = (e.x < 68) ? MV_LOCAL : (e.x < 133 ? MV_PLAYLIST : MV_ONLINE);
+    MView target = (e.x < 66) ? MV_LOCAL : (e.x < 132 ? MV_PLAYLIST : MV_ONLINE);
     if (s->view != target) {
       s->view = target;
       if (target == MV_PLAYLIST) refreshPlaylists(s);
@@ -961,114 +1159,141 @@ static bool musicEvent(void* p, const Event& e) {
     return false;
   }
 
-  if (e.type == Event::TICK) {
-    bool changed = pollDownloadChanged(s);
-    if (pollPlaybackTick(s)) changed = true;
-    if (s->view == MV_ONLINE && s->ophase == OP_SEARCHING) {
-      if (!netConnected()) {
-        s->oerr = "未连接 WiFi，请先到 WiFi 应用连接";
-        s->ophase = OP_ERROR;
+  // ---- 在线页 ----
+  if (s->view == MV_ONLINE) {
+    // 音源/搜索/分页/历史按钮命中：TAP 与"小幅误判滑动"共用，避免小按钮点不动
+    auto onlineButtonHit = [&](int16_t x, int16_t y) -> bool {
+      if (y >= 42 && y <= 66) {
+        if (x < 70) {
+          s->source = (uint8_t)((s->source + 1) % SRC_COUNT);
+          s->sn = 0; s->totalResults = 0; s->page = 1; s->ophase = OP_READY;
+          if (s->source == SRC_SPOTIFY && !spotifyTokenGet().length()) s->notice = "需先在设置填 Spotify Token";
+          return true;
+        }
+        openKeyboard(s, false);
         return true;
       }
-      int got = onlineSearch(s->keyword, s->songs, MAX_ONLINE);
-      s->sn = got > 0 ? got : 0;
-      s->firstO = 0;
-      s->ophase = OP_READY;
+      if (y >= 68 && y <= 88) {
+        if (x < ROW4_MID[0]) { doSearchPage(s, s->page - 1); return true; }
+        if (x < ROW4_MID[1]) { openKeyboard(s, true); return true; }
+        if (x < ROW4_MID[2]) { doSearchPage(s, s->page + 1); return true; }
+        openKeyboard(s, true);
+        return true;
+      }
+      return false;
+    };
+    if (e.type == Event::TAP) {
+      if (onlineButtonHit(e.x, e.y)) return true;
+    }
+    int maxFirst = s->sn > ONL_ROWS ? s->sn - ONL_ROWS : 0;
+    if (e.type == Event::SWIPE) {
+      // 起点落在按钮行且位移不大（手指微抖被判成滑动）：仍按按钮点击处理
+      if (e.y >= 42 && e.y <= 88 && abs(e.dx) <= 28 && abs(e.dy) <= 28 &&
+          onlineButtonHit(e.x, e.y)) {
+        return true;
+      }
+      if (abs(e.dx) > abs(e.dy)) {
+        s->source = (uint8_t)((s->source + (e.dx < 0 ? 1 : SRC_COUNT - 1)) % SRC_COUNT);
+        s->sn = 0; s->totalResults = 0; s->page = 1; s->ophase = OP_READY;
+        return true;
+      }
+      s->firstO = constrain(s->firstO + (e.dy < 0 ? ONL_ROWS : -ONL_ROWS), 0, maxFirst);
       return true;
     }
-    return changed;
+    if (e.type == Event::KEY)  { s->firstO = constrain(s->firstO - ONL_ROWS, 0, maxFirst); return true; }
+    if (e.type == Event::KEY2) { s->firstO = constrain(s->firstO + ONL_ROWS, 0, maxFirst); return true; }
+    if (e.type == Event::TAP && s->ophase == OP_READY && s->sn > 0) {
+      if (e.y < ONL_Y0 || e.y >= ONL_Y0 + ONL_ROWS * ONL_RH) return false;
+      int idx = s->firstO + (e.y - ONL_Y0) / ONL_RH;
+      if (idx >= 0 && idx < s->sn) {
+        s->backView = MV_ONLINE;
+        playOnlineSong(s, s->songs[idx]);
+      }
+      return true;
+    }
+    return false;
   }
 
-  int total = 0, rows = LOC_ROWS;
+  int total = 0, rows = LIST_ROWS;
   int* firstPtr = &s->firstL;
-  if (s->view == MV_LOCAL) {
-    total = s->n; rows = LOC_ROWS; firstPtr = &s->firstL;
-  } else if (s->view == MV_PLAYLIST) {
-    if (s->openPl < 0) { total = s->plCount; rows = PL_ROWS; firstPtr = &s->firstPl; }
-    else               { total = s->plTrackCount; rows = PLD_ROWS; firstPtr = &s->firstPlTrack; }
-  } else {
-    total = (s->ophase == OP_READY) ? s->sn : 0;
-    rows = ONL_ROWS;
-    firstPtr = &s->firstO;
+  if (s->view == MV_LOCAL) { total = s->n; firstPtr = &s->firstL; }
+  else if (s->view == MV_PLAYLIST) {
+    if (s->openPl < 0) { total = s->plCount; firstPtr = &s->firstPl; }
+    else { total = s->plTrackCount; firstPtr = &s->firstPlTrack; }
   }
   int maxFirst = total > rows ? total - rows : 0;
 
   if (e.type == Event::SWIPE) {
     if (abs(e.dx) > abs(e.dy)) {
-      int dir = (e.dx < 0) ? 1 : -1;
-      int cur = (s->view == MV_LOCAL) ? 0 : (s->view == MV_PLAYLIST ? 1 : 2);
-      s->view = (MView)((cur + dir + 3) % 3);
+      int cur = (s->view == MV_LOCAL) ? 0 : 1;
+      s->view = (MView)((cur + (e.dx < 0 ? 1 : 2)) % 3);
       if (s->view == MV_PLAYLIST) refreshPlaylists(s);
-      s->notice = "";
       return true;
     }
-    int step = e.dy < 0 ? rows : -rows;
-    *firstPtr = constrain(*firstPtr + step, 0, maxFirst);
+    *firstPtr = constrain(*firstPtr + (e.dy < 0 ? rows : -rows), 0, maxFirst);
     return true;
   }
-  if (e.type == Event::KEY || e.type == Event::KEY2) {
-    int step = (e.type == Event::KEY) ? -rows : rows;
-    *firstPtr = constrain(*firstPtr + step, 0, maxFirst);
-    return true;
-  }
+  if (e.type == Event::KEY)  { *firstPtr = constrain(*firstPtr - rows, 0, maxFirst); return true; }
+  if (e.type == Event::KEY2) { *firstPtr = constrain(*firstPtr + rows, 0, maxFirst); return true; }
   if (e.type != Event::TAP) return false;
-
-  // ---- 在线列表 ----
-  if (s->view == MV_ONLINE) {
-    if (s->ophase == OP_SEARCHING) return false;
-    if (e.y >= 44 && e.y <= 72) {
-      s->kb.open("搜索歌曲", s->keyword.c_str(), 60, false);
-      return true;
-    }
-    if (s->ophase != OP_READY || s->sn <= 0) {
-      if (e.y >= 74 && e.y <= 178) {
-        s->kb.open("搜索歌曲", s->keyword.c_str(), 60, false);
-        return true;
-      }
-      return false;
-    }
-    if (e.y < ONL_Y0 || e.y >= ONL_Y0 + ONL_ROWS * ONL_RH) return false;
-    int idx = s->firstO + (e.y - ONL_Y0) / ONL_RH;
-    if (idx < 0 || idx >= s->sn) return false;
-    if (e.x >= 142) startDownloadSong(s, idx);
-    else            playOnline(s, idx);
-    return true;
-  }
 
   // ---- 歌单页 ----
   if (s->view == MV_PLAYLIST) {
     if (s->openPl < 0) {
-      if (e.y < PL_Y0 || e.y >= PL_Y0 + PL_ROWS * PL_RH) return false;
-      int idx = s->firstPl + (e.y - PL_Y0) / PL_RH;
-      if (idx < 0 || idx >= s->plCount) return false;
-      openPlaylistDetail(s, idx);
+      if (e.y < LIST_Y0 || e.y >= LIST_Y0 + LIST_ROWS * LIST_RH) return false;
+      int idx = s->firstPl + (e.y - LIST_Y0) / LIST_RH;
+      if (idx >= 0 && idx < s->plCount) openPlaylistDetail(s, idx);
       return true;
     }
-    if (e.y >= 15 && e.y <= 43 && e.x < 56) {
-      s->openPl = -1;
-      return true;
-    }
-    if (e.y < PLD_Y0 || e.y >= PLD_Y0 + PLD_ROWS * PLD_RH) return false;
-    int idx = s->firstPlTrack + (e.y - PLD_Y0) / PLD_RH;
-    if (idx < 0 || idx >= s->plTrackCount) return false;
-    if (e.x >= 142) removeTrackFromOpenPlaylist(s, idx);
-    else            playFromPlaylist(s, s->openPl, idx);
+    if (e.y < 40 && e.x < 40) { s->openPl = -1; return true; }
+    if (e.y < LIST_Y0 || e.y >= LIST_Y0 + LIST_ROWS * LIST_RH) return false;
+    int idx = s->firstPlTrack + (e.y - LIST_Y0) / LIST_RH;
+    if (idx >= 0 && idx < s->plTrackCount) playFromPlaylist(s, s->openPl, idx);
     return true;
   }
 
   // ---- 本地列表 ----
-  if (s->n <= 0) {
-    if (e.y >= 74 && e.y <= 170) { s->view = MV_ONLINE; return true; }
-    return false;
-  }
-  if (e.y < LOC_Y0 || e.y >= LOC_Y0 + LOC_ROWS * LOC_RH) return false;
-  int idx = s->firstL + (e.y - LOC_Y0) / LOC_RH;
-  if (idx < 0 || idx >= s->n) return false;
-  playLocal(s, idx);
+  if (e.y < LIST_Y0 || e.y >= LIST_Y0 + LIST_ROWS * LIST_RH) return false;
+  int idx = s->firstL + (e.y - LIST_Y0) / LIST_RH;
+  if (idx >= 0 && idx < s->n) playLocal(s, idx);
   return true;
 }
 
 const App musicApp = {
   "music", musicCreate, musicDestroy, nullptr, nullptr,
   musicDraw, musicEvent, 250
+};
+
+// ======================== Spotify Bearer Token 设置 ========================
+struct SpState {
+  SoftKeyboard kb;
+  bool done = false;
+};
+static void* spCreate() {
+  SpState* s = new SpState();
+  s->kb.open("Spotify Token", spotifyTokenGet().c_str(), 220, false);
+  return s;
+}
+static void spDestroy(void* p) { delete (SpState*)p; }
+static void spDraw(void* p, Canvas& c) {
+  SpState* s = (SpState*)p;
+  c.fillScreen(0);
+  s->kb.draw(c);
+}
+static bool spEvent(void* p, const Event& e) {
+  SpState* s = (SpState*)p;
+  int r = s->kb.handleEvent(e);
+  if (r == 2) {
+    String v = String(s->kb.text());
+    v.trim();
+    spotifyTokenSet(v);
+    mgr.pop();
+    return true;
+  }
+  if (r < 0) { mgr.pop(); return true; }
+  return r != 0;
+}
+const App spotifyCfgApp = {
+  "spotify", spCreate, spDestroy, nullptr, nullptr,
+  spDraw, spEvent, 0
 };

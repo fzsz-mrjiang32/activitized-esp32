@@ -7,6 +7,8 @@
 #define STATUS_H 14
 // App 内容区起始 y（状态栏下方留 2px）
 #define APP_Y    16
+// 全局统一控件圆角半径（Material 3 风格：所有可点击描边按钮/卡片一致）
+#define UI_RADIUS 4
 
 const char* appDisplayName(const char* key);
 
@@ -14,7 +16,8 @@ const char* appDisplayName(const char* key);
 void uiStatusBar(Canvas& c);
 uint32_t uiStatusSignature();
 
-// 点阵图标（Tabler Icons 40x40，见 icons_data.cpp）；顺序与 icons.h 生成表一致
+// 点阵图标（Tabler Icons MIT，网络 SVG 光栅化生成，见 tools/gen_icons.py）
+// 枚举顺序必须与 tools/gen_icons.py 的 ICONS 表、icons_data.cpp 严格一致。
 enum IconKind : uint8_t {
   IC_AUTH, IC_CLOCK, IC_WEATHER, IC_MUSIC, IC_FILES, IC_NOTES, IC_READER,
   IC_CALC, IC_STOPWATCH, IC_BATTERY, IC_WIFI, IC_SYNC, IC_SETTINGS,
@@ -23,17 +26,28 @@ enum IconKind : uint8_t {
   IC_SUN, IC_CLOUD, IC_RAIN, IC_SNOW, IC_FOG, IC_THUNDER, IC_MOON,
   // 媒体控制
   IC_PREV, IC_NEXT, IC_PLAY, IC_PAUSE, IC_SEARCH, IC_DISC,
-  // 新应用
-  IC_GITHUB, IC_MAIL, IC_BLUETOOTH, IC_SSH,
+  // 应用与状态
+  IC_GITHUB, IC_MAIL, IC_REMOTE, IC_AI, IC_VOICE, IC_BOLT,
+  IC_BATTERY_CHG, IC_WIFI_OFF, IC_FOLDER, IC_FILE, IC_HEART, IC_HISTORY,
+  IC_VOL, IC_VOL_OFF,
   IC_COUNT
 };
+static_assert(IC_COUNT == 42, "icon enum must match tools/gen_icons.py");
+
 // 以 (cx, cy) 为中心绘制 40x40 图标；color=1 黑图标，color=0 反白
 void uiIcon(Canvas& c, uint8_t kind, int16_t cx, int16_t cy, uint8_t color = 1);
+// 将 40x40 图标缩放绘制到 (x, y, size)，用于状态栏等小图标（禁止手绘）
+void uiIconScaled(Canvas& c, uint8_t kind, int16_t x, int16_t y, int16_t size, uint8_t color = 1);
 
 // 卡片 / 进度条 / 复选
 void uiCard(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, bool filled = false);
 void uiBar(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, uint8_t pct);
 void uiCheck(Canvas& c, int16_t x, int16_t y, bool on);
+// 贴边细滚动条（右边缘 2px），供列表视图复用
+void uiScrollBar(Canvas& c, int16_t y, int16_t h, int total, int visible, int top);
+// Material 3 1-bit 统一元素：8px 网格、1px inset 分隔线、统一描边按钮（激活态底部指示条）
+void uiDivider(Canvas& c, int16_t y, int16_t x0 = 8, int16_t x1 = 192);
+void uiOutlined(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, bool active = false);
 
 // 长文本自动换行 + 滚动视图（UTF-8）
 class ScrollView {

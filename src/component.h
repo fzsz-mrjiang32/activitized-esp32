@@ -4,6 +4,7 @@
 #include "canvas.h"
 #include "text.h"
 #include "app.h"
+#include "ui.h"
 
 // ------------------------- 声明式控件框架 -------------------------
 // 设计目标：
@@ -52,11 +53,13 @@ using CompAction = std::function<void()>;
 class Button : public Component {
  public:
   enum Align : uint8_t { ALIGN_LEFT, ALIGN_CENTER };
+  enum Style : uint8_t { STYLE_BOX, STYLE_LINE };  // STYLE_LINE：仅 1px 横线分隔
 
   Button(const CBox& b, const char* label, CompAction cb, uint8_t tabOrder = 0,
-         bool arrow = false, TextFont font = TF_SMALL, Align align = ALIGN_LEFT)
+         bool arrow = false, TextFont font = TF_SMALL, Align align = ALIGN_LEFT,
+         Style style = STYLE_BOX)
       : Component(b, tabOrder), _label(label ? label : ""), _cb(std::move(cb)),
-        _arrow(arrow), _font(font), _align(align) {
+        _arrow(arrow), _font(font), _align(align), _style(style) {
     if (!_valid) {
       Serial.printf("[ui] reject too-small component '%s' box=%d,%d %dx%d (min %dx%d)\n",
                     _label.c_str(), (int)b.x, (int)b.y, (int)b.w, (int)b.h,
@@ -71,25 +74,28 @@ class Button : public Component {
              b.x + b.w <= SCR_W && b.y + b.h <= SCR_H;
   }
   void setCallback(CompAction cb) { _cb = std::move(cb); }
+  void setStyle(Style st) { _style = st; }
   const String& label() const { return _label; }
 
   void draw(Canvas& c, bool focused) const override {
     if (!_valid) return;
     const int16_t x = _box.x, y = _box.y, w = _box.w, h = _box.h;
-    if (focused) {
-      c.drawRoundRect(x, y, w, h, 6, 1);
-      c.drawRoundRect(x + 1, y + 1, w - 2, h - 2, 5, 1);
-      c.fillRoundRect(x + 2, y + 5, 3, h - 10, 1, 1);   // 左侧焦点条
+    if (_style == STYLE_LINE) {
+      // 极简列表：项目之间只用 1px 横线分隔，焦点以左侧 3px 竖条标示
+      c.drawLine(x, y + h - 1, x + w - 1, y + h - 1, 1);
+      if (focused) c.fillRect(x, y + 3, 3, h - 7, 1);
     } else {
-      c.drawRoundRect(x, y, w, h, 6, 1);
+      c.drawRoundRect(x, y, w, h, UI_RADIUS, 1);
+      if (focused) c.fillRoundRect(x + 2, y + 5, 3, h - 10, 1, 1);   // 左侧焦点条
     }
+    int16_t textLeft = x + (_style == STYLE_LINE ? 7 : 9);
     int16_t textRight = x + w - (_arrow ? 18 : 5);
     if (_align == ALIGN_CENTER) {
       String t = txtEllipsize(c, _label, w - 10, _font);
       txtCenter(c, x + w / 2, y + (h + txtHeight(_font)) / 2 - 2, t.c_str(), _font);
     } else {
-      String t = txtEllipsize(c, _label, textRight - (x + 9), _font);
-      txtDraw(c, x + 9, y + (h + txtHeight(_font)) / 2 - 2, t.c_str(), _font);
+      String t = txtEllipsize(c, _label, textRight - textLeft, _font);
+      txtDraw(c, textLeft, y + (h + txtHeight(_font)) / 2 - 2, t.c_str(), _font);
     }
     if (_arrow) {
       int16_t ax = x + w - 12, ay = y + h / 2;
@@ -110,6 +116,7 @@ class Button : public Component {
   bool _arrow;
   TextFont _font;
   Align _align;
+  Style _style = STYLE_BOX;
 };
 
 // 固定容量控件面板：统一绘制、触摸命中、BOOT/PWR 焦点切换、PWR 双击确认。

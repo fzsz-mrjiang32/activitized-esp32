@@ -1,48 +1,140 @@
 #include "net.h"
 #include "config.h"
 #include "rtc.h"
+#include "store.h"
 #include <WiFi.h>
 #include <Preferences.h>
+#include <SD_MMC.h>
 #include <esp_sntp.h>
 #include <time.h>
 
-static Preferences s_pref;
-static String  s_ssid, s_pass;
-static bool    s_haveSaved = false;
-static bool    s_connecting = false;
-static int     s_connectResult = 0;
-static uint32_t s_connectStart = 0;
-static uint32_t s_retryMs = 0;
-static bool    s_autoSyncStarted = false;
-static uint32_t s_autoSyncStart = 0;
-static bool    s_synced = false;
-static volatile bool s_ntpFlag = false;
-static volatile bool s_scanning = false;
+// 多 WiFi 凭据存 SD 卡 /wifi.txt（每行 "ssid\tpass"，反斜杠与制表符转义）。
+// 开机由 sdBegin() 先挂载 SD，再 netBegin() 载入；无 SD 时退回 NVS 单条凭据。
+namespace {
+const int kMaxCreds = 16;
+const char* kCredFile = "/.act.data/wifi.txt";
 
-static void onNtpSync(struct timeval*) {
+struct Cred { String ssid, pass; };
+Cred s_creds[kMaxCreds];
+int  s_count = 0;
+Cred s_pending;              // 正在连接的凭据（成功后才写入 SD 列表）
+int  s_autoIdx = 0;          // 断线自动重连时的轮转下标
+bool s_loaded = false;
+bool s_connecting = false;
+int  s_connectResult = 0;
+uint32_t s_connectStart = 0;
+uint32_t s_retryMs = 0;
+bool s_autoSyncStarted = false;
+uint32_t s_autoSyncStart = 0;
+bool s_synced = false;
+volatile bool s_ntpFlag = false;
+volatile bool s_scanning = false;
+
+String escapeField(const String& s) {
+  String out;
+  out.reserve(s.length() + 4);
+  for (int i = 0; i < (int)s.length(); i++) {
+    char c = s[i];
+    if (c == '\\') out += "\\\\";
+    else if (c == '\t') out += "\\t";
+    else if (c == '\n' || c == '\r') continue;
+    else out += c;
+  }
+  return out;
+}
+
+bool splitLine(const String& line, String& ssid, String& pass) {
+  ssid = ""; pass = "";
+  bool inPass = false, esc = false;
+  for (int i = 0; i < (int)line.length(); i++) {
+    char c = line[i];
+    if (esc) {
+      (inPass ? pass : ssid) += (c == 't' ? '\t' : c);
+      esc = false;
+      continue;
+    }
+    if (c == '\\') { esc = true; continue; }
+    if (c == '\t' && !inPass) { inPass = true; continue; }
+    (inPass ? pass : ssid) += c;
+  }
+  return ssid.length() > 0;
+}
+
+void loadFromSd() {
+  s_count = 0;
+  if (!sdReady()) return;
+  File f = SD_MMC.open(kCredFile, FILE_READ);
+  if (!f) return;
+  String line;
+  while (f.available() && s_count < kMaxCreds) {
+    int c = f.read();
+    if (c == '\n' || c < 0) {
+      String a, b;
+      if (splitLine(line, a, b)) {
+        s_creds[s_count].ssid = a;
+        s_creds[s_count].pass = b;
+        s_count++;
+      }
+      line = "";
+      if (c < 0) break;
+    } else if (c != '\r') {
+      line += (char)c;
+    }
+  }
+  f.close();
+}
+
+void saveToSd() {
+  if (!sdReady()) return;
+  String out;
+  for (int i = 0; i < s_count; i++) {
+    out += escapeField(s_creds[i].ssid);
+    out += '\t';
+    out += escapeField(s_creds[i].pass);
+    out += '\n';
+  }
+  SD_MMC.remove(kCredFile);        // 确保覆盖而非追加
+  File f = SD_MMC.open(kCredFile, FILE_WRITE);
+  if (!f) {
+    Serial.println("[wifi] save /wifi.txt failed");
+    return;
+  }
+  f.write((const uint8_t*)out.c_str(), out.length());
+  f.close();
+}
+
+void onNtpSync(struct timeval*) {
   s_ntpFlag = true;
 }
 
-static void writeRtcNow() {
+void writeRtcNow() {
   time_t now = time(nullptr);
   struct tm lt;
   localtime_r(&now, &lt);
   if (lt.tm_year + 1900 >= 2024) rtcWrite(lt);
 }
+}  // namespace
 
 void netBegin() {
-  s_pref.begin("net", false);
-  s_ssid = s_pref.getString("ssid", "");
-  s_pass = s_pref.getString("pass", "");
-  s_haveSaved = s_ssid.length() > 0;
-  s_pref.end();
+  Preferences p;
+  p.begin("net", false);
+  String oldSsid = p.getString("ssid", "");
+  String oldPass = p.getString("pass", "");
+  p.end();
+
+  loadFromSd();
+  s_loaded = true;
+  // 从旧版 NVS 单条凭据迁移到 SD
+  if (s_count == 0 && oldSsid.length()) {
+    netSavedUpsert(oldSsid, oldPass);
+  }
 
   sntp_set_time_sync_notification_cb(onNtpSync);
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   WiFi.setAutoReconnect(true);
-  if (s_haveSaved) {
-    WiFi.begin(s_ssid.c_str(), s_pass.c_str());
+  if (s_count > 0) {
+    WiFi.begin(s_creds[0].ssid.c_str(), s_creds[0].pass.length() ? s_creds[0].pass.c_str() : nullptr);
     s_retryMs = millis();
   }
 }
@@ -53,41 +145,108 @@ int  netConnectResult() { return s_connectResult; }
 String netIP() { return netConnected() ? WiFi.localIP().toString() : String(""); }
 int netRSSI()  { return netConnected() ? WiFi.RSSI() : 0; }
 
-bool netHasSaved() { return s_haveSaved; }
+bool netHasSaved() { return s_count > 0; }
 bool netGetSaved(String& ssid, String& pass) {
-  if (!s_haveSaved) return false;
-  ssid = s_ssid; pass = s_pass;
+  if (s_count <= 0) return false;
+  ssid = s_creds[0].ssid; pass = s_creds[0].pass;
   return true;
+}
+
+int netSavedCount() { return s_count; }
+
+bool netSavedAt(int i, String& ssid, String& pass) {
+  if (i < 0 || i >= s_count) return false;
+  ssid = s_creds[i].ssid; pass = s_creds[i].pass;
+  return true;
+}
+
+bool netSavedHas(const String& ssid, String* passOut) {
+  for (int i = 0; i < s_count; i++) {
+    if (s_creds[i].ssid == ssid) {
+      if (passOut) *passOut = s_creds[i].pass;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool netSavedUpsert(const String& ssid, const String& pass) {
+  if (ssid.length() == 0) return false;
+  int at = -1;
+  for (int i = 0; i < s_count; i++) {
+    if (s_creds[i].ssid == ssid) { at = i; break; }
+  }
+  if (at < 0) {
+    if (s_count >= kMaxCreds) {
+      // 满时淘汰最旧一条
+      for (int i = s_count - 1; i > 0; i--) s_creds[i] = s_creds[i - 1];
+      s_count--;
+      at = 0;
+    } else {
+      at = s_count++;
+    }
+  }
+  // 移到首位（最近使用优先自动连接）
+  Cred c{ssid, pass};
+  for (int i = at; i > 0; i--) s_creds[i] = s_creds[i - 1];
+  s_creds[0] = c;
+  s_autoIdx = 0;
+  saveToSd();
+  // 同步一份到 NVS，作为 SD 损坏时的兜底
+  Preferences p;
+  if (p.begin("net", false)) {
+    p.putString("ssid", s_creds[0].ssid);
+    p.putString("pass", s_creds[0].pass);
+    p.end();
+  }
+  return true;
+}
+
+bool netSavedRemove(const String& ssid) {
+  int at = -1;
+  for (int i = 0; i < s_count; i++) {
+    if (s_creds[i].ssid == ssid) { at = i; break; }
+  }
+  if (at < 0) return false;
+  for (int i = at; i < s_count - 1; i++) s_creds[i] = s_creds[i + 1];
+  s_count--;
+  s_autoIdx = 0;
+  saveToSd();
+  Preferences p;
+  if (p.begin("net", false)) {
+    if (s_count > 0) {
+      p.putString("ssid", s_creds[0].ssid);
+      p.putString("pass", s_creds[0].pass);
+    } else p.clear();
+    p.end();
+  }
+  return true;
+}
+
+void netSavedClear() {
+  s_count = 0;
+  s_autoIdx = 0;
+  if (sdReady()) SD_MMC.remove(kCredFile);
+  Preferences p;
+  if (p.begin("net", false)) { p.clear(); p.end(); }
 }
 
 bool netBeginConnect(const String& ssid, const String& pass) {
   if (ssid.length() == 0) return false;
+  s_pending.ssid = ssid;
+  s_pending.pass = pass;
   WiFi.disconnect();
   WiFi.begin(ssid.c_str(), pass.length() ? pass.c_str() : nullptr);
   s_connecting = true;
   s_connectResult = 1;
   s_connectStart = millis();
-  // 先暂存，连上后再持久化
-  s_ssid = ssid; s_pass = pass;
   return true;
-}
-
-static void saveCreds() {
-  s_pref.begin("net", false);
-  s_pref.putString("ssid", s_ssid);
-  s_pref.putString("pass", s_pass);
-  s_pref.end();
-  s_haveSaved = true;
 }
 
 void netDisconnect() { WiFi.disconnect(); }
 
 void netForget() {
-  s_pref.begin("net", false);
-  s_pref.clear();
-  s_pref.end();
-  s_haveSaved = false;
-  s_ssid = ""; s_pass = "";
+  netSavedClear();
   WiFi.disconnect(true);
 }
 
@@ -95,14 +254,11 @@ int netScan(NetScanItem* out, int max) {
   if (!out || max <= 0) return 0;
   s_scanning = true;
 
-  // 1) 扫描前必须处于 STA 模式，否则 esp_wifi_scan_start 直接失败
   if (WiFi.getMode() != WIFI_MODE_STA) {
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
     delay(80);
   }
-  // 2) 正在连接/重连时扫描会返回 -2(WIFI_SCAN_FAILED)：先放弃本次连接尝试；
-  //    已连接时不断开，保持联网。disconnect(false,false) 不关射频、不擦 NVS。
   if (s_connecting) {
     s_connecting = false;
     s_connectResult = -1;
@@ -118,7 +274,6 @@ int netScan(NetScanItem* out, int max) {
     n = WiFi.scanNetworks(false, true, false, 200);
     if (n >= 0) break;
     Serial.printf("[wifi] scan attempt %d failed: %d\n", attempt + 1, (int)n);
-    // 复位 STA 状态后重试
     WiFi.mode(WIFI_STA);
     WiFi.disconnect(false, false);
     delay(250);
@@ -144,7 +299,6 @@ int netScan(NetScanItem* out, int max) {
   }
   WiFi.scanDelete();
   s_scanning = false;
-  // 扫描结束后不在这里 begin，交由 netLoop 定时自动重连，避免打断用户操作
   return cnt;
 }
 
@@ -153,9 +307,7 @@ bool netSyncTime(uint32_t timeoutMs) {
   s_ntpFlag = false;
   configTzTime(TZ_INFO, "ntp.aliyun.com", "ntp.tencent.com", "pool.ntp.org");
   uint32_t t0 = millis();
-  while (!s_ntpFlag && millis() - t0 < timeoutMs) {
-    delay(50);
-  }
+  while (!s_ntpFlag && millis() - t0 < timeoutMs) delay(50);
   if (!s_ntpFlag) return false;
   writeRtcNow();
   s_synced = true;
@@ -171,22 +323,17 @@ void netLoop() {
     if (WiFi.status() == WL_CONNECTED) {
       s_connecting = false;
       s_connectResult = 2;
-      saveCreds();
+      netSavedUpsert(s_pending.ssid, s_pending.pass);   // 连上后再持久化到 SD
       WiFi.setAutoReconnect(true);
     } else if (now - s_connectStart > 12000) {
       s_connecting = false;
       s_connectResult = -1;
-      // 连接失败，恢复成之前保存的配置（如果有）
-      s_pref.begin("net", false);
-      s_ssid = s_pref.getString("ssid", "");
-      s_pass = s_pref.getString("pass", "");
-      s_pref.end();
-      s_haveSaved = s_ssid.length() > 0;
     }
     return;
   }
 
   if (netConnected()) {
+    s_autoIdx = 0;
     if (!s_autoSyncStarted) {
       s_autoSyncStarted = true;
       s_autoSyncStart = now;
@@ -197,15 +344,18 @@ void netLoop() {
         writeRtcNow();
         s_synced = true;
       } else if (now - s_autoSyncStart > 20000) {
-        s_autoSyncStarted = false;   // 20s 没成功，稍后重试
+        s_autoSyncStarted = false;
       }
     }
   } else {
     s_autoSyncStarted = false;
-    // 有保存的凭据时自动重连（15s 一次），但不要干扰主动连接
-    if (s_haveSaved && !s_connecting && !s_scanning && now - s_retryMs > 15000) {
+    // 逐个尝试 SD 中保存的 WiFi，15s 一次，避免卡在失效的首个网络
+    if (s_count > 0 && !s_scanning && now - s_retryMs > 15000) {
       s_retryMs = now;
-      WiFi.begin(s_ssid.c_str(), s_pass.c_str());
+      int idx = s_autoIdx % s_count;
+      s_autoIdx = (s_autoIdx + 1) % s_count;
+      WiFi.begin(s_creds[idx].ssid.c_str(),
+                 s_creds[idx].pass.length() ? s_creds[idx].pass.c_str() : nullptr);
     }
   }
 }

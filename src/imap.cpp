@@ -1,5 +1,7 @@
 #include "imap.h"
 #include "config.h"
+#include "store.h"
+#include <SD_MMC.h>
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
@@ -200,7 +202,7 @@ struct Imap {
   }
 
   String tag() {
-    char b[12];
+    char b[16];
     snprintf(b, sizeof(b), "a%d", ++tagNo);
     return String(b);
   }
@@ -296,6 +298,19 @@ int literalSize(const String& line) {
 
 }  // namespace
 
+// 配置以 SD 卡 /mail.txt 为准（4 行：host / port / user / pass），NVS 作兜底
+static const char* kMailCfgFile = "/.act.data/mail.txt";
+
+static String mailCleanLine(const String& s) {
+  String o;
+  for (int i = 0; i < (int)s.length(); i++) {
+    if (s[i] == '\n' || s[i] == '\r') break;
+    o += s[i];
+  }
+  o.trim();
+  return o;
+}
+
 void mailLoadConfig(MailConfig& cfg) {
   Preferences p;
   p.begin("mail", true);
@@ -304,6 +319,23 @@ void mailLoadConfig(MailConfig& cfg) {
   cfg.user = p.getString("user", "");
   cfg.pass = p.getString("pass", "");
   p.end();
+  if (sdReady()) {
+    String txt;
+    if (sdReadText(kMailCfgFile, txt, 512)) {
+      String lines[4];
+      int cur = 0, pos = 0;
+      while (cur < 4 && pos <= (int)txt.length()) {
+        int nl = txt.indexOf('\n', pos);
+        if (nl < 0) nl = txt.length();
+        lines[cur++] = mailCleanLine(txt.substring(pos, nl));
+        pos = nl + 1;
+      }
+      if (lines[0].length()) cfg.host = lines[0];
+      if (lines[1].toInt() > 0) cfg.port = (uint16_t)lines[1].toInt();
+      cfg.user = lines[2];
+      cfg.pass = lines[3];
+    }
+  }
 }
 
 void mailSaveConfig(const MailConfig& cfg) {
@@ -314,6 +346,11 @@ void mailSaveConfig(const MailConfig& cfg) {
   p.putString("user", cfg.user);
   p.putString("pass", cfg.pass);
   p.end();
+  if (sdReady()) {
+    sdWriteText(kMailCfgFile, mailCleanLine(cfg.host) + "\n" +
+                String(cfg.port ? cfg.port : 993) + "\n" +
+                mailCleanLine(cfg.user) + "\n" + mailCleanLine(cfg.pass) + "\n");
+  }
 }
 
 bool mailFetchHeaders(const MailConfig& cfg, MailHeader* out, int max, int& countOut, int& total, String& err) {

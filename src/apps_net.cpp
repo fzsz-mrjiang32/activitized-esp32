@@ -7,17 +7,20 @@
 #include "component.h"
 #include "httpcache.h"
 #include "screensaver.h"
+#include "icons.h"
 #include <time.h>
 #include <stdio.h>
 
 // ================================ WiFi ================================
-enum WState : uint8_t { WS_SCAN, WS_LIST, WS_KEY, WS_SSID, WS_CONNECT, WS_RESULT };
+enum WState : uint8_t { WS_SCAN, WS_LIST, WS_SAVED, WS_KEY, WS_SSID, WS_CONNECT, WS_RESULT };
 
 struct WifiState {
   WState st = WS_SCAN;
+  WState prev = WS_LIST;
   NetScanItem items[12];
   int n = 0;
   int first = 0;
+  int firstSaved = 0;
   String ssid, pass;
   String notice, notice2;
   SoftKeyboard kb;
@@ -34,7 +37,7 @@ static void* wifiCreate() {
 static void wifiDestroy(void* p) { delete (WifiState*)p; }
 
 static void wifiDrawList(WifiState* s, Canvas& c) {
-  int total = s->n + 1;   // 最后一项：手动输入 SSID
+  int total = s->n + 2;   // 倒数第二项：已保存网络；最后一项：手动输入 SSID
   if (s->first > total - WL_ROWS) s->first = total > WL_ROWS ? total - WL_ROWS : 0;
   if (s->first < 0) s->first = 0;
 
@@ -49,8 +52,12 @@ static void wifiDrawList(WifiState* s, Canvas& c) {
     int idx = s->first + i;
     if (idx >= total) break;
     int y = WL_Y0 + i * WL_RH;
-    if (idx == s->n) {
-      txtDraw(c, 10, y + 17, "+ 手动输入网络", TF_BODY);
+    if (idx >= s->n) {
+      char lb[36];
+      if (idx == s->n) snprintf(lb, sizeof(lb), "已保存网络 (%d)", netSavedCount());
+      else snprintf(lb, sizeof(lb), "+ 手动输入网络");
+      txtDraw(c, 10, y + 17, lb, TF_BODY);
+      if (idx == s->n) uiIconScaled(c, IC_HISTORY, 178, y + 6, 12);
       c.drawLine(8, y + WL_RH - 2, 192, y + WL_RH - 2, 1);
       continue;
     }
@@ -59,40 +66,43 @@ static void wifiDrawList(WifiState* s, Canvas& c) {
     String shown = txtEllipsize(c, it.ssid, nameW, TF_BODY);
     txtDraw(c, 10, y + 17, shown.c_str(), TF_BODY);
 
-    // 信号格 4 格
-    int lv = it.rssi > -55 ? 4 : it.rssi > -67 ? 3 : it.rssi > -78 ? 2 : 1;
-    for (int b = 0; b < 4; b++) {
-      int bh = 4 + b * 2;
-      int bx = 142 + b * 4, by = y + 20 - bh;
-      if (b < lv) c.fillRect(bx, by, 3, bh, 1);
-      else        c.drawRect(bx, by, 3, bh, 1);
-    }
-    // 加密标记（小锁）
-    if (it.enc) {
-      c.fillRect(176, y + 10, 8, 6, 1);
-      c.drawRect(178, y + 5, 4, 5, 1);
-    }
-    // 已保存标记
-    String ss, sp;
-    if (netGetSaved(ss, sp) && ss == it.ssid) {
-      c.fillCircle(189, y + 12, 2, 1);
-    }
+    // WiFi / 加密图标均来自网络图标包，禁止手绘
+    uiIconScaled(c, IC_WIFI, 144, y + 5, 12);
+    if (it.enc) uiIconScaled(c, IC_AUTH, 162, y + 6, 10);
+    if (netSavedHas(it.ssid)) c.fillCircle(189, y + 12, 2, 1);
     c.drawLine(8, y + WL_RH - 2, 192, y + WL_RH - 2, 1);
   }
   if (s->n == 0) {
     txtCenter(c, SCR_W / 2, 104, "未找到网络", TF_BODY);
-    txtCenter(c, SCR_W / 2, 128, "点顶部「扫描」重试", TF_SMALL);
   }
-  // 滚动指示
-  if (total > WL_ROWS) {
-    c.drawRect(196, WL_Y0, 3, WL_ROWS * WL_RH, 1);
-    int th = WL_ROWS * WL_RH * WL_ROWS / total;
-    if (th < 8) th = 8;
-    int maxFirst = total - WL_ROWS;
-    int ty = WL_Y0 + (WL_ROWS * WL_RH - th) * s->first / (maxFirst > 0 ? maxFirst : 1);
-    c.fillRect(196, ty, 3, th, 1);
+  uiScrollBar(c, WL_Y0, WL_ROWS * WL_RH, total, WL_ROWS, s->first);
+}
+
+// 已保存网络子页：点击「连接」直连，点击「删除」从 SD 移除
+static void wifiDrawSaved(WifiState* s, Canvas& c) {
+  int total = netSavedCount();
+  if (s->firstSaved > total - WL_ROWS) s->firstSaved = total > WL_ROWS ? total - WL_ROWS : 0;
+  if (s->firstSaved < 0) s->firstSaved = 0;
+  txtDraw(c, 6, 27, "已保存网络（SD 卡）", TF_SMALL);
+  txtRight(c, 194, 27, "返回", TF_SMALL);
+  c.drawLine(0, 30, SCR_W - 1, 30, 1);
+  if (total == 0) {
+    txtCenter(c, SCR_W / 2, 104, "暂无已保存网络", TF_BODY);
+    return;
   }
-  txtCenter(c, SCR_W / 2, 193, "点按连接 · 顶部重扫 · 按键翻页", TF_SMALL);
+  for (int i = 0; i < WL_ROWS; i++) {
+    int idx = s->firstSaved + i;
+    if (idx >= total) break;
+    int y = WL_Y0 + i * WL_RH;
+    String ssid, pass;
+    netSavedAt(idx, ssid, pass);
+    String shown = txtEllipsize(c, ssid, 112, TF_BODY);
+    txtDraw(c, 10, y + 17, shown.c_str(), TF_BODY);
+    txtRight(c, 158, y + 17, "连接", TF_SMALL);
+    txtRight(c, 192, y + 17, "删除", TF_SMALL);
+    c.drawLine(8, y + WL_RH - 2, 192, y + WL_RH - 2, 1);
+  }
+  uiScrollBar(c, WL_Y0, WL_ROWS * WL_RH, total, WL_ROWS, s->firstSaved);
 }
 
 static void wifiDraw(void* p, Canvas& c) {
@@ -105,15 +115,13 @@ static void wifiDraw(void* p, Canvas& c) {
   }
 
   if (s->st == WS_SCAN) {
-    txtCenter(c, SCR_W / 2, 90, "正在扫描网络...", TF_BODY);
-    txtCenter(c, SCR_W / 2, 114, "请稍候（约 2-3 秒）", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 100, "正在扫描网络...", TF_BODY);
     return;
   }
   if (s->st == WS_CONNECT) {
-    txtCenter(c, SCR_W / 2, 80, "正在连接...", TF_MID);
+    txtCenter(c, SCR_W / 2, 90, "正在连接...", TF_MID);
     String ss = txtEllipsize(c, s->ssid, 180, TF_BODY);
-    txtCenter(c, SCR_W / 2, 108, ss.c_str(), TF_BODY);
-    txtCenter(c, SCR_W / 2, 132, "大约需要 10 秒", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 120, ss.c_str(), TF_BODY);
     return;
   }
   if (s->st == WS_RESULT) {
@@ -124,17 +132,17 @@ static void wifiDraw(void* p, Canvas& c) {
       char r[32];
       snprintf(r, sizeof(r), "信号 %d dBm", netRSSI());
       txtCenter(c, SCR_W / 2, 130, r, TF_SMALL);
-      txtCenter(c, SCR_W / 2, 150, "时间将自动同步", TF_SMALL);
     } else if (s->notice2.length()) {
       txtCenter(c, SCR_W / 2, 108, s->notice2.c_str(), TF_SMALL);
     }
-    txtCenter(c, SCR_W / 2, 180, netConnected() ? "点按返回列表" : "点按重新扫描", TF_SMALL);
     return;
   }
+  if (s->st == WS_SAVED) { wifiDrawSaved(s, c); return; }
   wifiDrawList(s, c);
 }
 
 static bool wifiStartConnect(WifiState* s, const String& ssid, const String& pass) {
+  s->prev = (s->st == WS_SAVED) ? WS_SAVED : WS_LIST;
   s->ssid = ssid;
   s->pass = pass;
   if (!netBeginConnect(ssid, pass)) {
@@ -155,6 +163,35 @@ static bool wifiEvent(void* p, const Event& e) {
       s->kb.close();
       s->st = WS_LIST;
       return true;
+    }
+    if (s->st == WS_SAVED) {
+      s->st = WS_LIST;
+      return true;
+    }
+    return false;
+  }
+
+  if (s->st == WS_SAVED) {
+    int total = netSavedCount();
+    int maxFirst = total > WL_ROWS ? total - WL_ROWS : 0;
+    if (e.type == Event::SWIPE) {
+      s->firstSaved = constrain(s->firstSaved + (e.dy < 0 ? 2 : -2), 0, maxFirst);
+      return true;
+    }
+    if (e.type == Event::KEY || e.type == Event::KEY2) {
+      s->firstSaved = constrain(s->firstSaved + (e.type == Event::KEY ? -2 : 2), 0, maxFirst);
+      return true;
+    }
+    if (e.type == Event::TAP) {
+      if (e.y >= 15 && e.y < WL_Y0) { s->st = WS_LIST; return true; }
+      if (e.y < WL_Y0 || e.y >= WL_Y0 + WL_ROWS * WL_RH) return false;
+      int row = (e.y - WL_Y0) / WL_RH;
+      int idx = s->firstSaved + row;
+      if (idx < 0 || idx >= total) return false;
+      String ssid, pass;
+      netSavedAt(idx, ssid, pass);
+      if (e.x >= 160) { netSavedRemove(ssid); return true; }
+      return wifiStartConnect(s, ssid, pass);
     }
     return false;
   }
@@ -216,7 +253,7 @@ static bool wifiEvent(void* p, const Event& e) {
 
   if (s->st == WS_RESULT) {
     if (e.type == Event::TAP) {
-      s->st = netConnected() ? WS_LIST : WS_SCAN;   // 失败后直接重扫
+      s->st = netConnected() ? s->prev : (s->prev == WS_SAVED ? WS_SAVED : WS_SCAN);
       return true;
     }
     return false;
@@ -227,10 +264,10 @@ static bool wifiEvent(void* p, const Event& e) {
   }
 
   // LIST
+  int total = s->n + 2;
+  int maxFirst = total > WL_ROWS ? total - WL_ROWS : 0;
   if (e.type == Event::SWIPE) {
     int step = e.dy < 0 ? 2 : -2;
-    int total = s->n + 1;
-    int maxFirst = total > WL_ROWS ? total - WL_ROWS : 0;
     s->first = constrain(s->first + step, 0, maxFirst);
     return true;
   }
@@ -238,8 +275,6 @@ static bool wifiEvent(void* p, const Event& e) {
     // 列表模式：BOOT 向上翻，PWR 向下翻；没扫到网络时按任意键重新扫描
     if (s->n == 0) { s->st = WS_SCAN; return true; }
     int step = (e.type == Event::KEY) ? -2 : 2;
-    int total = s->n + 1;
-    int maxFirst = total > WL_ROWS ? total - WL_ROWS : 0;
     s->first = constrain(s->first + step, 0, maxFirst);
     return true;
   }
@@ -251,16 +286,16 @@ static bool wifiEvent(void* p, const Event& e) {
     int row = (e.y - WL_Y0) / WL_RH;
     if (row >= WL_ROWS) return false;
     int idx = s->first + row;
-    int total = s->n + 1;
     if (idx < 0 || idx >= total) return false;
-    if (idx == s->n) {
+    if (idx == s->n) { s->st = WS_SAVED; s->firstSaved = 0; return true; }
+    if (idx == s->n + 1) {
       s->st = WS_SSID;
       s->kb.open("网络名称", "", 32, false);
       return true;
     }
     const NetScanItem& it = s->items[idx];
-    String savedS, savedP;
-    if (netGetSaved(savedS, savedP) && savedS == it.ssid) {
+    String savedP;
+    if (netSavedHas(it.ssid, &savedP)) {
       return wifiStartConnect(s, it.ssid, savedP);
     }
     s->ssid = it.ssid;
@@ -318,9 +353,8 @@ static void syncDraw(void* p, Canvas& c) {
   } else {
     txtCenter(c, SCR_W / 2, 150, netSynced() ? "已自动 NTP 对时" : "点按下方按钮同步", TF_SMALL);
   }
-  c.drawRoundRect(40, 160, 120, 26, 6, 1);
-  txtCenter(c, SCR_W / 2, 178, "立即同步", TF_BODY);
-  txtCenter(c, SCR_W / 2, 196, "BOOT 也可同步", TF_SMALL);
+  c.drawRoundRect(40, 160, 120, 26, UI_RADIUS, 1);
+    txtCenter(c, SCR_W / 2, 178, "立即同步", TF_BODY);
 }
 
 static bool syncEvent(void* p, const Event& e) {
@@ -365,13 +399,15 @@ const App syncApp = {
 
 // ============================== Settings ==============================
 // 声明式组件数组 + ComponentPanel 统一渲染/焦点分发。
-// 布局可滚动（10 项，可见 8 行），BOOT=上一项，PWR=下一项，PWR 双击=确定。
-static const int kSetCount = 10;
+// 列表风格：项目之间仅 1px 横线分隔，滚动条贴右边缘，无底部提示。
+// Token / API 凭证一律从 SD 卡 /.act.data 读取，设置里不再提供手填入口
+static const int kSetCount = 13;
 static const char* kSetItems[kSetCount] = {
-  "WiFi 设置", "时间同步", "清除 PIN", "触摸校准", "SD 卡状态",
-  "格式化 SD 卡", "清除网络缓存", "深度睡眠", "关于", "关机"
+  "WiFi 设置", "时间同步", "SSH 密钥", "清除 PIN", "触摸校准",
+  "SD 卡状态", "格式化 SD 卡", "清除网络缓存", "更新图标包",
+  "定时关机", "深度睡眠", "关于", "关机"
 };
-static const int ST_Y0 = 17, ST_RH = 22, ST_H = 20, ST_W = 186, ST_X = 4, ST_VIS = 8;
+static const int ST_Y0 = 16, ST_RH = 20, ST_H = 20, ST_W = 186, ST_X = 2, ST_VIS = 9;
 COMPONENT_ASSERT_TOUCHABLE(ST_W, ST_H);
 
 struct SetState {
@@ -397,7 +433,8 @@ static void* setCreate() {
   SetState* s = new SetState();
   for (int i = 0; i < ST_VIS; i++) {
     CBox b(ST_X, ST_Y0 + i * ST_RH, ST_W, ST_H);
-    s->btns[i] = new Button(b, "", nullptr, (uint8_t)i, true, TF_SMALL, Button::ALIGN_LEFT);
+    s->btns[i] = new Button(b, "", nullptr, (uint8_t)i, true, TF_SMALL,
+                            Button::ALIGN_LEFT, Button::STYLE_LINE);
     s->panel.add(s->btns[i]);
   }
   setSync(s);
@@ -438,27 +475,22 @@ static void setDraw(void* p, Canvas& c) {
   setSync(s);
   s->panel.draw(c);
 
-  // 滚动箭头：顶部/底部还有内容时显示
+  // 滚动箭头 + 贴边滚动条（箭头避开最右侧 2px 滚动条）
   if (s->first > 0) {
-    int ax = 194, ay = ST_Y0 + 8;
+    int ax = 190, ay = ST_Y0 + 6;
     c.drawLine(ax, ay + 4, ax + 3, ay, 1);
     c.drawLine(ax + 3, ay, ax + 6, ay + 4, 1);
   }
   if (s->first + ST_VIS < kSetCount) {
-    int ax = 194, ay = ST_Y0 + ST_VIS * ST_RH - 10;
+    int ax = 190, ay = ST_Y0 + ST_VIS * ST_RH - 10;
     c.drawLine(ax, ay, ax + 3, ay + 4, 1);
     c.drawLine(ax + 3, ay + 4, ax + 6, ay, 1);
   }
-  // 当前选中项序号（第 x/10 项）
-  char pos[16];
-  snprintf(pos, sizeof(pos), "%d/%d", s->sel + 1, kSetCount);
-  txtRight(c, 198, 12, pos, TF_SMALL);
+  uiScrollBar(c, ST_Y0, ST_VIS * ST_RH, kSetCount, ST_VIS, s->first);
 
   if (s->msg.length()) {
     String m = txtEllipsize(c, s->msg, 192, TF_SMALL);
-    txtCenter(c, SCR_W / 2, 197, m.c_str(), TF_SMALL);
-  } else {
-    txtCenter(c, SCR_W / 2, 197, "BOOT上移 PWR下移 双击确定", TF_SMALL);
+    txtCenter(c, SCR_W / 2, 198, m.c_str(), TF_SMALL);
   }
 }
 
@@ -469,64 +501,73 @@ static void setActivate(SetState* s, int idx) {
   setEnsureVisible(s);
   s->confirm = -1;
   switch (idx) {
-    case 0:
-      s->msg = "";
-      mgr.push(&wifiApp);
-      break;
-    case 1:
-      s->msg = "";
-      mgr.push(&syncApp);
-      break;
+    case 0:  s->msg = ""; mgr.push(&wifiApp); break;
+    case 1:  s->msg = ""; mgr.push(&syncApp); break;
     case 2:
+      s->msg = "";
+      g_selectSshKeyMode = true;
+      g_sshKeyResultValid = false;
+      mgr.push(&filesApp);
+      break;
+    case 3:
       authPinClear();
       s->msg = "已清除 PIN";
       break;
-    case 3:
+    case 4:
       s->msg = "";
       mgr.push(&touchCalApp);
       break;
-    case 4: {
+    case 5: {
       bool r = sdReady() ? true : sdRemount();
       if (r) {
-        char b[48];
-        snprintf(b, sizeof(b), "SD 已挂载 %lu MB", (unsigned long)sdSizeMB());
+        char b[64];
+        snprintf(b, sizeof(b), "SD %luMB 已用 %luMB",
+                 (unsigned long)sdSizeMB(), (unsigned long)sdUsedMB());
         s->msg = b;
       } else {
         s->msg = "SD 挂载失败（需 FAT32）";
       }
       break;
     }
-    case 5:
-      if (prevConfirm != 5) {
-        s->confirm = 5;
+    case 6:
+      if (prevConfirm != 6) {
+        s->confirm = 6;
         s->msg = "再按一次确认格式化（清空卡）";
       } else {
         bool ok = sdFormat();
         s->msg = ok ? "格式化完成，已挂载" : "格式化失败";
         totpLoadFromSD();
+        screensaverReload();
       }
       break;
-    case 6:
+    case 7:
       httpCacheClear();
       screensaverReload();
       s->msg = "网络缓存已清除";
       break;
-    case 7:
-      if (prevConfirm != 7) {
-        s->confirm = 7;
+    case 8:
+      s->msg = iconsRefresh() ? "图标包已更新" : "已是最新/离线";
+      break;
+    case 9:
+      s->msg = "";
+      mgr.push(&powerApp);
+      break;
+    case 10:
+      if (prevConfirm != 10) {
+        s->confirm = 10;
         s->msg = "再按一次进入深度睡眠（PWR唤醒）";
       } else {
         g_deepSleepReq = true;
         s->msg = "正在进入深度睡眠...";
       }
       break;
-    case 8:
+    case 11:
       s->msg = "";
       mgr.push(&aboutApp);
       break;
-    case 9:
-      if (prevConfirm != 9) {
-        s->confirm = 9;
+    case 12:
+      if (prevConfirm != 12) {
+        s->confirm = 12;
         s->msg = "再按一次确认关机";
       } else {
         g_powerOffReq = true;

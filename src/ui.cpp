@@ -34,61 +34,23 @@ const char* appDisplayName(const char* key) {
     {"touchcal",  "触摸校准"},
     {"github",    "GitHub"},
     {"mail",      "邮件"},
-    {"ble",       "蓝牙"},
-    {"ssh",       "SSH"},
+    {"remote",    "远程"},
+    {"ai",        "AI"},
+    {"voice",     "语音"},
+    {"timeroff",  "定时关机"},
   };
   for (const auto& p : kMap) if (strcmp(p.k, key) == 0) return p.v;
   return key;
 }
 
 // ----------------------------- 状态栏 -----------------------------
-static int wifiLevelNow() {
-  if (!netConnected()) return 0;
-  int r = netRSSI();
-  if (r >= -55) return 4;
-  if (r >= -67) return 3;
-  if (r >= -78) return 2;
-  return 1;
-}
-
-static void drawWifiBars(Canvas& c, int16_t x, int16_t baseY) {
-  int lv = wifiLevelNow();
-  for (int i = 0; i < 4; i++) {
-    int bh = 3 + i * 2;
-    int bx = x + i * 4;
-    int by = baseY - bh;
-    if (i < lv) c.fillRect(bx, by, 2, bh, 1);
-    else        c.drawRect(bx, by, 2, bh, 1);
-  }
-  if (lv == 0) {
-    // 未连接：斜杠
-    c.drawLine(x - 1, baseY, x + 13, baseY - 9, 1);
-  }
-}
-
+// 所有状态图标均来自网络素材生成的图标包（见 icons.cpp），禁止手绘。
 static void drawBatteryStatus(Canvas& c) {
   uint8_t pct = powerBatteryPercent();
   bool chg = powerCharging();
   char ps[8];
   snprintf(ps, sizeof(ps), "%u%%", (unsigned)pct);
-
-  // 右侧布局：WiFi 4 格 (118..131) + 外部充电闪电 (134..141) + 电池图标 (145..159) + 百分比右对齐 198
-  const int16_t bx = 145, bw = 14, bh = 8;
-  int16_t ty = 3;
-  c.drawRect(bx, ty, bw, bh, 1);
-  c.fillRect(bx + bw, ty + 2, 2, 4, 1);
-  int inner = bw - 4;
-  int fill = inner * (int)pct / 100;
-  if (fill > 0) c.fillRect(bx + 2, ty + 2, fill, bh - 4, 1);
-  if (chg) {
-    // 闪电放在电池图标外部左侧，不遮挡电量格
-    int16_t lx = 134, ly = 2;
-    c.drawLine(lx + 5, ly,     lx + 1, ly + 5, 1);
-    c.drawLine(lx + 1, ly + 5, lx + 4, ly + 5, 1);
-    c.drawLine(lx + 4, ly + 5, lx + 2, ly + 10, 1);
-    c.drawLine(lx + 2, ly + 10, lx + 7, ly + 4, 1);
-    c.drawLine(lx + 7, ly + 4, lx + 4, ly + 4, 1);
-  }
+  uiIconScaled(c, chg ? IC_BATTERY_CHG : IC_BATTERY, 152, 1, 12);
   txtRight(c, SCR_W - 2, 11, ps, TF_SMALL);
 }
 
@@ -101,13 +63,13 @@ void uiStatusBar(Canvas& c) {
   localtime_r(&now, &lt);
   char hm[8];
   snprintf(hm, sizeof(hm), "%02d:%02d", lt.tm_hour, lt.tm_min);
-  txtDraw(c, 4, 11, hm, TF_SMALL);
+  txtDraw(c, 3, 11, hm, TF_SMALL);
 
   const char* key = mgr.top() ? mgr.top()->name : "";
-  String nm = txtEllipsize(c, String(appDisplayName(key)), 50, TF_SMALL);
+  String nm = txtEllipsize(c, String(appDisplayName(key)), 60, TF_SMALL);
   txtCenter(c, 100, 11, nm.c_str(), TF_SMALL);
 
-  drawWifiBars(c, 118, 11);
+  uiIconScaled(c, netConnected() ? IC_WIFI : IC_WIFI_OFF, 137, 1, 12);
   drawBatteryStatus(c);
 }
 
@@ -115,7 +77,7 @@ uint32_t uiStatusSignature() {
   time_t now = time(nullptr);
   uint32_t minute = (uint32_t)(now / 60);
   uint8_t pct = powerBatteryPercent();
-  uint32_t ws = (uint32_t)wifiLevelNow() + (powerCharging() ? 8u : 0u);
+  uint32_t ws = (netConnected() ? 1u : 0u) + (powerCharging() ? 8u : 0u);
   uint32_t app = (uint32_t)(uintptr_t)(mgr.top() ? mgr.top() : nullptr);
   return (minute * 2654435761u) ^ ((uint32_t)pct * 131u) ^ (ws * 1009u) ^ (app * 7u);
 }
@@ -123,13 +85,39 @@ uint32_t uiStatusSignature() {
 // ----------------------------- 图标 -----------------------------
 void uiIcon(Canvas& c, uint8_t kind, int16_t cx, int16_t cy, uint8_t color) {
   if (kind >= IC_COUNT) return;
-  const uint8_t* p = kIconData[kind];
+  const uint8_t* p = iconsPack() + (uint32_t)kind * ICON_BYTES;
   int16_t x0 = cx - ICON_PX / 2;
   int16_t y0 = cy - ICON_PX / 2;
   for (int y = 0; y < ICON_PX; y++) {
     const uint8_t* row = p + y * ICON_STRIDE;
     for (int x = 0; x < ICON_PX; x++) {
       if (row[x >> 3] & (0x80 >> (x & 7))) c.drawPixel(x0 + x, y0 + y, color);
+    }
+  }
+}
+
+void uiIconScaled(Canvas& c, uint8_t kind, int16_t x, int16_t y, int16_t size, uint8_t color) {
+  if (kind >= IC_COUNT || size <= 0) return;
+  const uint8_t* p = iconsPack() + (uint32_t)kind * ICON_BYTES;
+  for (int dy = 0; dy < size; dy++) {
+    int y0 = dy * ICON_PX / size;
+    int y1 = (dy + 1) * ICON_PX / size;
+    if (y1 <= y0) y1 = y0 + 1;
+    for (int dx = 0; dx < size; dx++) {
+      int x0 = dx * ICON_PX / size;
+      int x1 = (dx + 1) * ICON_PX / size;
+      if (x1 <= x0) x1 = x0 + 1;
+      int cnt = 0, tot = (x1 - x0) * (y1 - y0);
+      for (int sy = y0; sy < y1; sy++) {
+        const uint8_t* row = p + sy * ICON_STRIDE;
+        for (int sx = x0; sx < x1; sx++) {
+          if (row[sx >> 3] & (0x80 >> (sx & 7))) cnt++;
+        }
+      }
+      // 小尺寸（<=12px）用 1/8 墨迹阈值保住细线（40x40 缩到 12px 时 1/4 会把
+      // WiFi 弧线、充电闪电抹成实心块），大尺寸仍用 1/4 避免线条糊成一团
+      int denom = (size <= 12) ? 8 : 4;
+      if (cnt * denom >= tot) c.drawPixel(x + dx, y + dy, color);
     }
   }
 }
@@ -197,12 +185,28 @@ void ScrollView::draw(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h,
     txtDraw(c, x, by, _lines[li].c_str(), font, color);
   }
   if (total > _visible) {
-    int16_t barX = x + w - 3;
-    c.drawRect(barX, y, 3, h, 1);
-    int32_t thumbH = (int32_t)h * _visible / total;
-    if (thumbH < 6) thumbH = 6;
-    int16_t maxTop = total - _visible;
-    int16_t ty = y + (int16_t)((int32_t)(h - thumbH) * _top / (maxTop > 0 ? maxTop : 1));
-    c.fillRect(barX, ty, 3, (int16_t)thumbH, 1);
+    uiScrollBar(c, y, h, total, _visible, _top);
   }
+}
+
+void uiScrollBar(Canvas& c, int16_t y, int16_t h, int total, int visible, int top) {
+  if (total <= visible || visible <= 0) return;
+  // 贴边细滚动条：紧贴右边缘 2px，不占用内容边距
+  int16_t barX = SCR_W - 2;
+  c.drawLine(barX, y, barX, y + h - 1, 1);
+  int32_t thumbH = (int32_t)h * visible / total;
+  if (thumbH < 6) thumbH = 6;
+  if (thumbH > h) thumbH = h;
+  int16_t maxTop = total - visible;
+  int16_t ty = y + (int16_t)((int32_t)(h - thumbH) * top / (maxTop > 0 ? maxTop : 1));
+  c.fillRect(barX, ty, 2, (int16_t)thumbH, 1);
+}
+
+void uiDivider(Canvas& c, int16_t y, int16_t x0, int16_t x1) {
+  c.drawLine(x0, y, x1, y, 1);
+}
+
+void uiOutlined(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, bool active) {
+  c.drawRoundRect(x, y, w, h, UI_RADIUS, 1);
+  if (active) c.fillRect(x + 2, y + h - 2, w - 4, 2, 1);   // Material tab 激活指示条
 }

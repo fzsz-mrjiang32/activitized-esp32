@@ -493,6 +493,17 @@ void Client::handleAsync(const std::vector<uint8_t>& payload) {
 // ------------------------- 连接流程 -------------------------
 bool Client::connect(const char* host, uint16_t port, const char* user, const char* pass,
                      int timeoutMs) {
+  KeyAuth none;
+  return connectAuth(host, port, user, pass, none, timeoutMs);
+}
+
+bool Client::connectWithKey(const char* host, uint16_t port, const char* user,
+                            const KeyAuth& keyAuth, int timeoutMs) {
+  return connectAuth(host, port, user, "", keyAuth, timeoutMs);
+}
+
+bool Client::connectAuth(const char* host, uint16_t port, const char* user,
+                         const char* pass, const KeyAuth& keyAuth, int timeoutMs) {
   disconnect();
   resetState();
   _closed = false;
@@ -671,8 +682,63 @@ bool Client::connect(const char* host, uint16_t port, const char* user, const ch
     if (!waitFor(&w, 1, resp, timeoutMs)) return false;
   }
 
-  // 8) 密码认证
-  {
+  // 8) 认证：优先 SD 私钥 publickey，否则密码认证
+  if (keyAuth.pub && keyAuth.sign && keyAuth.ctx) {
+    std::string alg;
+    std::vector<uint8_t> pubBlob;
+    if (!keyAuth.pub(keyAuth.ctx, alg, pubBlob) || alg.empty() || pubBlob.empty()) {
+      fail("SD 私钥解析失败（仅支持未加密 Ed25519 / RSA PEM）");
+      return false;
+    }
+    std::vector<uint8_t> prefix;
+    prefix.push_back(50);
+    putCStr(prefix, user);
+    putCStr(prefix, "ssh-connection");
+    putCStr(prefix, "publickey");
+    prefix.push_back(0);  // FALSE
+    putCStr(prefix, alg.c_str());
+    prefix.insert(prefix.end(), pubBlob.begin(), pubBlob.end());
+
+    std::vector<uint8_t> toSign = _iS;    // 会话 ID
+    toSign.insert(toSign.end(), prefix.begin(), prefix.end());
+    std::vector<uint8_t> sig;
+    if (!keyAuth.sign(keyAuth.ctx, toSign.data(), toSign.size(), sig) || sig.empty()) {
+      fail("SD 私钥签名失败");
+      return false;
+    }
+
+    std::vector<uint8_t> sigBlob;
+    putCStr(sigBlob, alg.c_str());
+    putU32(sigBlob, (uint32_t)sig.size());
+    sigBlob.insert(sigBlob.end(), sig.begin(), sig.end());
+
+    std::vector<uint8_t> p = prefix;
+    // prefix 中的布尔字段位于 user/service/method 之后，将其改为 TRUE(1)
+    size_t flagPos = 1;
+    for (int f = 0; f < 3; f++) {
+      flagPos += 4;  // string 长度前缀
+      uint32_t sl = ((uint32_t)p[flagPos] << 24) | ((uint32_t)p[flagPos + 1] << 16) |
+                    ((uint32_t)p[flagPos + 2] << 8) | p[flagPos + 3];
+      flagPos += 4 + sl;
+    }
+    p[flagPos] = 1;
+    p.insert(p.end(), sigBlob.begin(), sigBlob.end());
+    if (!sendPacket(p)) return false;
+
+    const uint8_t w[3] = {51, 52, 60};
+    std::vector<uint8_t> resp;
+    if (!waitFor(w, 3, resp, timeoutMs)) return false;
+    if (resp[0] == 51) {
+      fail("公钥认证被拒绝（检查服务器 authorized_keys 与用户名）");
+      return false;
+    }
+    if (resp[0] == 60) {
+      // SSH_MSG_USERAUTH_PK_OK：服务器接受公钥算法，理论上应直接发带签名的请求；
+      // 上面已直接带签名，此分支一般不会出现。
+      fail("服务器要求二次公钥确认");
+      return false;
+    }
+  } else {
     std::vector<uint8_t> p;
     p.push_back(50);
     putCStr(p, user);

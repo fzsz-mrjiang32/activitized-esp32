@@ -40,6 +40,15 @@
 // 所以应用层路径统一用 SD_ROOT("/") 开头（例如 "/totp.txt"）。
 #define SD_MOUNT      "/sdcard"
 #define SD_ROOT       "/"
+// 所有应用数据与缓存统一收敛到隐藏目录 /.act.data，根目录不再散落文件。
+// 应用层（SD_MMC.open / sdReadText / sdWriteText）路径用 ACT_ROOT / ACT_CACHE_ROOT；
+// POSIX（opendir/stat/rename）路径用 ACT_FS_ROOT / ACT_CACHE_FS_ROOT。
+#define ACT_DIR           "/.act.data"
+#define ACT_CACHE_DIR     "/.act.data/cache"
+#define ACT_ROOT          "/.act.data/"
+#define ACT_CACHE_ROOT    "/.act.data/cache/"
+#define ACT_FS_ROOT       SD_MOUNT "/.act.data"
+#define ACT_CACHE_FS_ROOT SD_MOUNT "/.act.data/cache"
 
 // ---- 音频 ES8311 / I2S（见官方 board_cfg.h 的 S3_ePaper_1_54）----
 #define PIN_AUDIO_PWR 42   // 音频电源，低电平开、高电平关
@@ -68,4 +77,7 @@
 // ---- 屏保 / 深度睡眠 ----
 #define SCREENSAVER_IDLE_MS (60UL * 1000UL)   // 无操作 60s 进入屏保
 #define SCREENSAVER_DIM_AFTER_SLEEP 0         // 保留
-#define BLE_DEVICE_NAME "Activitized-ePaper"
+
+// ---- 网络素材（图标包 / API 端点，均强制 HTTPS）----
+// 图标包由 tools/gen_icons.py 从 Tabler Icons 下载并光栅化生成（42*2000=8400 字节）
+#define ICON_PACK_URL "https://raw.githubusercontent.com/fzsz-mrjiang32/activitized-esp32/main/tools/iconpack/icons.bin"

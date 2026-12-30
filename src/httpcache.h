@@ -14,6 +14,10 @@ bool httpGetCached(const String& url, const String& headers, uint32_t ttlMs,
 bool httpsGetRaw(const String& url, const String& headers, String& out,
                  int* statusOut = nullptr, uint32_t timeoutMs = 10000);
 
+// HTTPS POST（JSON / multipart，用于 AI、语音识别等 API；不缓存，响应体 <=32KB）
+bool httpsPostRaw(const String& url, const String& headers, const uint8_t* body, size_t bodyLen,
+                  String& out, int* statusOut = nullptr, uint32_t timeoutMs = 20000);
+
 void httpCacheClear();
 int  httpCacheCount();
 uint32_t httpCacheHits();

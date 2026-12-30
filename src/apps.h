@@ -20,5 +20,13 @@ extern const App powerApp;
 extern const App touchCalApp;
 extern const App githubApp;
 extern const App mailApp;
-extern const App bleApp;
-extern const App sshApp;
+extern const App remoteApp;
+extern const App aiApp;
+extern const App aiCfgApp;
+extern const App asrCfgApp;
+extern const App spotifyCfgApp;
+
+// 文件管理作为 SSH 私钥选择 Activity 时的全局通道
+extern bool   g_selectSshKeyMode;
+extern String g_selectedSshKeyPath;
+extern bool   g_sshKeyResultValid;   // 文件管理已给出明确选择结果（含"不使用密钥"/取消）
