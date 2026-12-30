@@ -9,6 +9,14 @@
 #define APP_Y    16
 // 全局统一控件圆角半径（Material 3 风格：所有可点击描边按钮/卡片一致）
 #define UI_RADIUS 4
+// 全局统一几何：顶部标签栏、标题栏、底部提示区（8px 网格）
+#define UI_TAB_Y     16
+#define UI_TAB_H     24
+#define UI_TAB_W     60
+#define UI_TAB_PITCH 64
+#define UI_HEADER_Y  27
+#define UI_DIVIDER_Y 30
+#define UI_FOOTER_Y  197
 
 const char* appDisplayName(const char* key);
 
@@ -48,6 +56,13 @@ void uiScrollBar(Canvas& c, int16_t y, int16_t h, int total, int visible, int to
 // Material 3 1-bit 统一元素：8px 网格、1px inset 分隔线、统一描边按钮（激活态底部指示条）
 void uiDivider(Canvas& c, int16_t y, int16_t x0 = 8, int16_t x1 = 192);
 void uiOutlined(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, bool active = false);
+
+// 统一页面框架（所有页面共用，杜绝各自手绘造成的圆角/字体/边距不一致）
+void uiPageHeader(Canvas& c, const char* title);
+void uiFooterHint(Canvas& c, const char* hint);
+void uiTabs(Canvas& c, const char* const* names, int n, int active);
+void uiActionList(Canvas& c, const char* const* labels, int n, int sel,
+                  int16_t y0 = 40, int16_t rh = 24);
 
 // 长文本自动换行 + 滚动视图（UTF-8）
 class ScrollView {

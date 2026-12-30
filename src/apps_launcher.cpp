@@ -1,55 +1,39 @@
 #include "apps.h"
 #include "ui.h"
+#include "registry.h"
 #include "config.h"
 
-// 极简 3x3 分页 Launcher：白底 + 40px 线性图标 + 中文标签 + 底部页码胶囊
-struct LauncherItem {
-  const App* app;
-  uint8_t icon;
-  const char* label;
-};
-
-static const LauncherItem kItems[] = {
-  {&authApp,      IC_AUTH,      "令牌"},
-  {&clockApp,     IC_CLOCK,     "时钟"},
-  {&weatherApp,   IC_WEATHER,   "天气"},
-  {&musicApp,     IC_MUSIC,     "音乐"},
-  {&filesApp,     IC_FILES,     "文件"},
-  {&notesApp,     IC_NOTES,     "笔记"},
-  {&readerApp,    IC_READER,    "阅读"},
-  {&calcApp,      IC_CALC,      "计算器"},
-  {&stopwatchApp, IC_STOPWATCH, "秒表"},
-  {&batteryApp,   IC_BATTERY,   "电量"},
-  {&wifiApp,      IC_WIFI,      "网络"},
-  {&syncApp,      IC_SYNC,      "对时"},
-  {&settingsApp,  IC_SETTINGS,  "设置"},
-  {&aboutApp,     IC_ABOUT,     "关于"},
-  {&powerApp,     IC_POWER,     "电源"},
-  {&githubApp,    IC_GITHUB,    "GitHub"},
-  {&mailApp,      IC_MAIL,      "邮件"},
-  {&remoteApp,    IC_REMOTE,    "远程"},
-  {&aiApp,        IC_AI,        "AI"},
-};
-static const int kItemCount = (int)(sizeof(kItems) / sizeof(kItems[0]));
+// 极简 3x3 分页 Launcher：数据完全来自 AppRegistry（内置 + 外部模块统一入口）。
 static const int COLS = 3, ROWS = 3;
 static const int PER_PAGE = COLS * ROWS;                          // 9
-static const int PAGE_COUNT = (kItemCount + PER_PAGE - 1) / PER_PAGE;  // 19 项 = 3 页
-
-// 网格几何
 static const int GRID_X = 4, GRID_Y = 17;
 static const int CELL_W = 64, CELL_H = 56;
-static const int ICON_CY_OFF = 19;    // 图标中心相对单元格顶部的偏移
-static const int LABEL_BASE = 52;     // 标签基线相对单元格顶部的偏移
+static const int ICON_CY_OFF = 19;
+static const int LABEL_BASE = 52;
 
 static int s_page = 0;
 
+static int pageCount() {
+  int n = AppRegistry::launcherCount();
+  return (n + PER_PAGE - 1) / PER_PAGE;
+}
+
+static void launcherSetPage(int p) {
+  int pc = pageCount();
+  if (pc <= 0) { s_page = 0; return; }
+  while (p < 0) p += pc;
+  s_page = p % pc;
+}
+
 static void launcherDraw(void*, Canvas& c) {
   c.fillScreen(0);
+  int total = AppRegistry::launcherCount();
   int base = s_page * PER_PAGE;
   for (int k = 0; k < PER_PAGE; k++) {
     int idx = base + k;
-    if (idx >= kItemCount) break;
-    const LauncherItem& it = kItems[idx];
+    if (idx >= total) break;
+    const AppDescriptor& it = AppRegistry::launcherAt(idx);
+    if (!it.app) continue;
     int col = k % COLS, row = k / COLS;
     int cx = GRID_X + col * CELL_W + CELL_W / 2;
     int cy = GRID_Y + row * CELL_H;
@@ -57,26 +41,20 @@ static void launcherDraw(void*, Canvas& c) {
     txtCenter(c, cx, cy + LABEL_BASE, it.label, TF_SMALL);
   }
   // 页码：激活页为短胶囊，其余为圆点
+  int pc = pageCount();
   int midX = SCR_W / 2;
   int y = 194;
-  for (int i = 0; i < PAGE_COUNT; i++) {
-    int dx = midX + (i * 14) - ((PAGE_COUNT - 1) * 7);
+  for (int i = 0; i < pc; i++) {
+    int dx = midX + (i * 14) - ((pc - 1) * 7);
     if (i == s_page) c.fillRoundRect(dx - 5, y - 2, 10, 4, 2, 1);
     else             c.drawCircle(dx, y, 2, 1);
   }
 }
 
-static void launcherSetPage(int p) {
-  if (PAGE_COUNT <= 0) return;
-  while (p < 0) p += PAGE_COUNT;
-  s_page = p % PAGE_COUNT;
-}
-
 static bool launcherEvent(void*, const Event& e) {
   if (e.type == Event::SWIPE) {
     if (abs(e.dx) < abs(e.dy)) return false;
-    int p = s_page + (e.dx < 0 ? 1 : -1);
-    launcherSetPage(p);
+    launcherSetPage(s_page + (e.dx < 0 ? 1 : -1));
     return true;
   }
   if (e.type == Event::KEY || e.type == Event::KEY2) {
@@ -85,7 +63,6 @@ static bool launcherEvent(void*, const Event& e) {
     return true;
   }
   if (e.type != Event::TAP) return false;
-  // 底部页码区：左半上一页 / 右半下一页
   if (e.y >= 190) {
     if (e.x < SCR_W / 2) launcherSetPage(s_page - 1);
     else                 launcherSetPage(s_page + 1);
@@ -96,8 +73,10 @@ static bool launcherEvent(void*, const Event& e) {
   int row = (e.y - GRID_Y) / CELL_H;
   if (col < 0 || col >= COLS || row < 0 || row >= ROWS) return false;
   int idx = s_page * PER_PAGE + row * COLS + col;
-  if (idx >= kItemCount) return false;
-  mgr.push(kItems[idx].app);
+  if (idx >= AppRegistry::launcherCount()) return false;
+  const AppDescriptor& d = AppRegistry::launcherAt(idx);
+  if (!d.app) return false;
+  mgr.startActivity(Intent(IA_OPEN, d.name));
   return true;
 }
 

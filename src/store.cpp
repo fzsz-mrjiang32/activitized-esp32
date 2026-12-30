@@ -136,6 +136,11 @@ bool sdMkdir(const String& path) {
 
 bool sdRemove(const String& path) {
   if (!s_sdReady) return false;
+  String fp = path.startsWith(SD_MOUNT) ? path : (String(SD_MOUNT) + path);
+  struct stat st;
+  if (stat(fp.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+    return rmdir(fp.c_str()) == 0;   // 空目录
+  }
   return SD_MMC.remove(path);
 }
 

@@ -6,13 +6,6 @@
 #include "keyboard.h"
 #include <stdio.h>
 
-static bool isTextFile(const String& n) {
-  String l = n; l.toLowerCase();
-  return l.endsWith(".txt") || l.endsWith(".md") || l.endsWith(".log") ||
-         l.endsWith(".cfg") || l.endsWith(".ini") || l.endsWith(".csv") ||
-         l.endsWith(".json");
-}
-
 static bool isMp3(const String& n) {
   String l = n; l.toLowerCase();
   return l.endsWith(".mp3");
@@ -24,9 +17,25 @@ static bool isSshKey(const String& n) {
          l == "id_ed25519" || l == "id_rsa" || l == "id_ecdsa";
 }
 
-bool g_selectSshKeyMode = false;
-String g_selectedSshKeyPath;
-bool g_sshKeyResultValid = false;
+static bool matchPickFilter(const String& name, const String& filter) {
+  if (filter.length() == 0) return true;
+  String low = name; low.toLowerCase();
+  String f = filter; f.toLowerCase();
+  int p = 0;
+  while (p < f.length()) {
+    int c = f.indexOf(',', p);
+    if (c < 0) c = f.length();
+    String ext = f.substring(p, c);
+    ext.trim();
+    if (ext.length() && low.endsWith(ext)) return true;
+    p = c + 1;
+  }
+  return false;
+}
+
+// 选择模式保存在 FilesState.pickMode，由 filesOnIntent 根据 Intent 设置；
+// 结果统一通过 mgr.finish(IntentResult) 回传，不再使用跨 App 全局变量。
+static String s_pickFilter;   // 通用文件选择的扩展名过滤（逗号分隔，可空）
 
 static String parentOf(const String& dir) {
   if (dir == SD_ROOT || dir.length() <= 1) return String(SD_ROOT);
@@ -47,10 +56,11 @@ static void formatSize(uint32_t sz, char* out, size_t n) {
 }
 
 // ================================ Files ================================
-enum FileMode : uint8_t { FM_LIST, FM_TEXT };
+enum FileMode : uint8_t { FM_LIST, FM_TEXT, FM_ACTIONS, FM_EDIT };
 
 struct FilesState {
   FileMode mode = FM_LIST;
+  uint8_t pickMode = 0;   // 0=浏览 1=选密钥 2=选推送文件 3=通用选择
   String cwd = SD_ROOT;
   SdEntry entries[32];
   int n = 0;
@@ -60,11 +70,25 @@ struct FilesState {
   String notice;
   ScrollView view;
   bool needWrap = false;
+  // 操作列表
+  String actTarget;
+  bool actIsDir = false;
+  String actLabels[6];
+  int actCount = 0, actSel = 0;
+  bool confirmDelete = false;
+  // 编辑
+  String editPath;
+  bool renameMode = false;
+  SoftKeyboard kb;
 };
+
+static bool fileSelecting(const FilesState* s) { return s->pickMode != 0; }
+static void filesOpenText(FilesState* s, const String& path, const String& title);
 
 static const int FL_ROWS = 6;
 static const int FL_Y0 = 33;
 static const int FL_RH = 24;
+static const int ACT_Y0 = 40, ACT_RH = 24, ACT_MAX = 6;
 
 static void filesLoadDir(FilesState* s, const String& dir) {
   s->cwd = dir;
@@ -81,7 +105,8 @@ static void filesLoadDir(FilesState* s, const String& dir) {
   SdEntry tmp[30];
   int k = sdList(dir, tmp, 30);
   for (int i = 0; i < k && s->n < 32; i++) {
-    if (g_selectSshKeyMode && !tmp[i].isDir && !isSshKey(tmp[i].name)) continue;
+    if (s->pickMode == 1 && !tmp[i].isDir && !isSshKey(tmp[i].name)) continue;
+    if (s->pickMode == 3 && !tmp[i].isDir && !matchPickFilter(tmp[i].name, s_pickFilter)) continue;
     s->entries[s->n++] = tmp[i];
   }
   if (s->n == (dir != SD_ROOT ? 1 : 0)) s->notice = "（空目录）";
@@ -91,6 +116,39 @@ static void* filesCreate() {
   FilesState* s = new FilesState();
   filesLoadDir(s, SD_ROOT);
   return s;
+}
+
+// 标准 Intent 入口：选择文件 / 编辑文本 / 查看文本
+static void filesOnIntent(void* p, const Intent& intent) {
+  FilesState* s = (FilesState*)p;
+  if (intent.action == IA_PICK_KEY) {
+    s->pickMode = 1;
+    s->mode = FM_LIST;
+    s_pickFilter = "";
+    filesLoadDir(s, SD_ROOT);
+  } else if (intent.action == IA_PICK_PUSH) {
+    s->pickMode = 2;
+    s->mode = FM_LIST;
+    s_pickFilter = "";
+    filesLoadDir(s, SD_ROOT);
+  } else if (intent.action == IA_PICK_FILE) {
+    s->pickMode = 3;
+    s->mode = FM_LIST;
+    s_pickFilter = intent.extra;
+    filesLoadDir(s, SD_ROOT);
+  } else if (intent.action == IA_EDIT && intent.data.length()) {
+    s->pickMode = 0;
+    s->textTitle = intent.data.substring(intent.data.lastIndexOf('/') + 1);
+    s->text = "";
+    if (!sdReadText(intent.data, s->text, 12000)) s->text = "（读取失败）";
+    if (s->text.length() == 0) s->text = "（空文件）";
+    s->editPath = intent.data;
+    s->renameMode = false;
+    s->mode = FM_EDIT;
+    s->kb.open(s->textTitle.c_str(), s->text.c_str(), 120, false);
+  } else if (intent.action == IA_VIEW && intent.data.length()) {
+    filesOpenText(s, intent.data, intent.data.substring(intent.data.lastIndexOf('/') + 1));
+  }
 }
 
 static void filesDestroy(void* p) { delete (FilesState*)p; }
@@ -105,29 +163,128 @@ static void filesOpenText(FilesState* s, const String& path, const String& title
   s->needWrap = true;
 }
 
+static String uniquePath(const String& dir, const char* base, const char* ext) {
+  for (int i = 0; i < 100; i++) {
+    String nm = String(base) + (i > 0 ? String(i) : String("")) + ext;
+    String p = joinPath(dir, nm);
+    if (!sdExists(p)) return p;
+  }
+  return joinPath(dir, String(base) + "99" + ext);
+}
+
+static void filesOpenActions(FilesState* s, const String& name, bool isDir) {
+  s->actTarget = name;
+  s->actIsDir = isDir;
+  s->confirmDelete = false;
+  s->actSel = 0;
+  s->actCount = 0;
+  if (name.length() == 0) {
+    s->actLabels[s->actCount++] = "新建文件";
+    s->actLabels[s->actCount++] = "新建文件夹";
+  } else if (isDir) {
+    s->actLabels[s->actCount++] = "打开";
+    s->actLabels[s->actCount++] = "重命名";
+    s->actLabels[s->actCount++] = "删除";
+  } else {
+    s->actLabels[s->actCount++] = "打开/编辑";
+    s->actLabels[s->actCount++] = "重命名";
+    s->actLabels[s->actCount++] = "删除";
+    s->actLabels[s->actCount++] = isMp3(name) ? "发送到音乐" : "发送意图";
+  }
+  s->mode = FM_ACTIONS;
+}
+
+static void filesSendIntent(FilesState* s, const String& full, const String& name) {
+  (void)s;
+  if (isMp3(name)) {
+    // 标准 Intent：把 MP3 交给音乐 Activity 播放
+    mgr.startActivity(Intent(IA_PLAY, "music", full));
+  } else {
+    // 标准 Intent：启动文本编辑 Activity（files 自身处理 IA_EDIT）
+    mgr.startActivity(Intent(IA_EDIT, "files", full));
+  }
+}
+
+static void filesRunAction(FilesState* s, int idx) {
+  String full = joinPath(s->cwd, s->actTarget);
+  if (s->actTarget.length() == 0) {
+    if (idx == 0) {
+      String p = uniquePath(s->cwd, "新文件", ".txt");
+      sdWriteText(p, "");
+      filesLoadDir(s, s->cwd);
+      s->editPath = p;
+      s->renameMode = false;
+      s->mode = FM_EDIT;
+      int sl = p.lastIndexOf('/');
+      String nm = p.substring(sl + 1);
+      s->kb.open(nm.c_str(), "", 120, false);
+    } else if (idx == 1) {
+      sdMkdir(uniquePath(s->cwd, "新文件夹", ""));
+      s->mode = FM_LIST;
+      filesLoadDir(s, s->cwd);
+    }
+    return;
+  }
+  if (s->actIsDir) {
+    if (idx == 0) { s->mode = FM_LIST; filesLoadDir(s, full); }
+    else if (idx == 1) {
+      s->editPath = full;
+      s->renameMode = true;
+      s->mode = FM_EDIT;
+      s->kb.open("重命名", s->actTarget.c_str(), 39, false);
+    } else if (idx == 2) {
+      if (!s->confirmDelete) { s->confirmDelete = true; s->actLabels[2] = "确认删除?"; }
+      else { sdRemove(full); s->mode = FM_LIST; filesLoadDir(s, s->cwd); }
+    }
+    return;
+  }
+  if (idx == 0) {
+    if (isMp3(s->actTarget)) filesSendIntent(s, full, s->actTarget);
+    else filesOpenText(s, full, s->actTarget);
+  } else if (idx == 1) {
+    s->editPath = full;
+    s->renameMode = true;
+    s->mode = FM_EDIT;
+    s->kb.open("重命名", s->actTarget.c_str(), 39, false);
+  } else if (idx == 2) {
+    if (!s->confirmDelete) { s->confirmDelete = true; s->actLabels[2] = "确认删除?"; }
+    else { sdRemove(full); s->mode = FM_LIST; filesLoadDir(s, s->cwd); }
+  } else if (idx == 3) {
+    filesSendIntent(s, full, s->actTarget);
+  }
+}
+
 static void filesDraw(void* p, Canvas& c) {
   FilesState* s = (FilesState*)p;
   c.fillScreen(0);
 
+  if (s->mode == FM_EDIT) { s->kb.draw(c); return; }
+  if (s->mode == FM_ACTIONS) {
+    String tt = s->actTarget.length() ? s->actTarget : String("当前目录");
+    uiPageHeader(c, (String("操作: ") + tt).c_str());
+    const char* ptrs[6];
+    for (int i = 0; i < s->actCount; i++) ptrs[i] = s->actLabels[i].c_str();
+    uiActionList(c, ptrs, s->actCount, s->actSel, ACT_Y0, ACT_RH);
+    return;
+  }
   if (s->mode == FM_TEXT) {
-    String t = txtEllipsize(c, s->textTitle, 186, TF_SMALL);
-    txtDraw(c, 6, 27, t.c_str(), TF_SMALL);
-    c.drawLine(0, 30, SCR_W - 1, 30, 1);
+    uiPageHeader(c, s->textTitle.c_str());
     if (s->needWrap) {
       s->view.wrap(c, s->text, 180, TF_BODY);
       s->needWrap = false;
     }
-    s->view.draw(c, 8, 33, 192, 166, 20, TF_BODY);
+    s->view.draw(c, 8, 33, 192, 160, 20, TF_BODY);
+    uiFooterHint(c, "长按操作");
     return;
   }
 
   // 列表模式
   String path = s->cwd;
   if (path.length() == 0) path = "/";
-  String title = g_selectSshKeyMode ? String("选择密钥 ") + path : String("文件 ") + path;
-  title = txtEllipsize(c, title, 186, TF_SMALL);
-  txtDraw(c, 6, 27, title.c_str(), TF_SMALL);
-  c.drawLine(0, 30, SCR_W - 1, 30, 1);
+  String title = fileSelecting(s)
+      ? String(s->pickMode == 1 ? "选择密钥 " : (s->pickMode == 2 ? "选择推送文件 " : "选择文件 ")) + path
+      : String("文件 ") + path;
+  uiPageHeader(c, title.c_str());
 
   if (!sdReady()) {
     txtCenter(c, SCR_W / 2, 96, "SD 卡未挂载", TF_MID);
@@ -135,51 +292,49 @@ static void filesDraw(void* p, Canvas& c) {
   }
 
   int rowOff = 0;
-  if (g_selectSshKeyMode) {
-    txtDraw(c, 28, FL_Y0 + 17, "不使用密钥（密码登录）", TF_BODY);
+  if (fileSelecting(s)) {
+    txtDraw(c, 28, FL_Y0 + 17,
+            s->pickMode == 1 ? "不使用密钥（密码登录）" : "取消选择", TF_BODY);
     c.drawLine(8, FL_Y0 + FL_RH - 2, 192, FL_Y0 + FL_RH - 2, 1);
     rowOff = 1;
   }
 
-  if (s->n == 0 && !g_selectSshKeyMode) {
+  if (s->n == 0 && !fileSelecting(s)) {
     String nt = s->notice.length() ? s->notice : String("（空目录）");
     txtCenter(c, SCR_W / 2, 96, nt.c_str(), TF_BODY);
-    return;
-  }
-
-  int vis = FL_ROWS - rowOff;
-  for (int i = 0; i < vis; i++) {
-    int idx = s->first + i;
-    if (idx >= s->n) break;
-    const SdEntry& en = s->entries[idx];
-    int y = FL_Y0 + (i + rowOff) * FL_RH;
-    // 文件夹/文件图标来自网络图标包，禁止手绘
-    uiIconScaled(c, en.isDir ? IC_FOLDER : IC_FILE, 8, y + 5, 14);
-    String name = en.name;
-    if (en.isDir && name != "..") name += "/";
-    int16_t reserve = en.isDir ? 6 : 34;
-    String shown = txtEllipsize(c, name, 192 - 28 - reserve, TF_BODY);
-    txtDraw(c, 28, y + 17, shown.c_str(), TF_BODY);
-    if (!en.isDir) {
-      char sz[12];
-      formatSize(en.size, sz, sizeof(sz));
-      txtRight(c, 194, y + 16, sz, TF_SMALL);
+  } else {
+    int vis = FL_ROWS - rowOff;
+    for (int i = 0; i < vis; i++) {
+      int idx = s->first + i;
+      if (idx >= s->n) break;
+      const SdEntry& en = s->entries[idx];
+      int y = FL_Y0 + (i + rowOff) * FL_RH;
+      uiIconScaled(c, en.isDir ? IC_FOLDER : IC_FILE, 8, y + 5, 14);
+      String name = en.name;
+      if (en.isDir && name != "..") name += "/";
+      int16_t reserve = en.isDir ? 6 : 34;
+      String shown = txtEllipsize(c, name, 192 - 28 - reserve, TF_BODY);
+      txtDraw(c, 28, y + 17, shown.c_str(), TF_BODY);
+      if (!en.isDir) {
+        char sz[12];
+        formatSize(en.size, sz, sizeof(sz));
+        txtRight(c, 194, y + 16, sz, TF_SMALL);
+      }
+      c.drawLine(8, y + FL_RH - 2, 192, y + FL_RH - 2, 1);
     }
-    c.drawLine(8, y + FL_RH - 2, 192, y + FL_RH - 2, 1);
+    uiScrollBar(c, FL_Y0 + rowOff * FL_RH, vis * FL_RH, s->n, vis, s->first);
   }
-  uiScrollBar(c, FL_Y0 + rowOff * FL_RH, vis * FL_RH, s->n, vis, s->first);
+  if (!fileSelecting(s)) uiFooterHint(c, "长按操作");
 }
 
 static bool filesTapList(FilesState* s, int16_t x, int16_t y) {
   if (!sdReady()) { s->notice = ""; return true; }
   if (y < FL_Y0 || y >= FL_Y0 + FL_ROWS * FL_RH) return false;
   int row = (y - FL_Y0) / FL_RH;
-  if (g_selectSshKeyMode) {
+  if (fileSelecting(s)) {
     if (row == 0) {
-      g_selectedSshKeyPath = "";
-      g_sshKeyResultValid = true;
-      g_selectSshKeyMode = false;
-      mgr.pop();
+      // 取消选择：统一回传 ok=false
+      mgr.finish(IntentResult(0, false));
       return true;
     }
     row -= 1;
@@ -192,47 +347,37 @@ static bool filesTapList(FilesState* s, int16_t x, int16_t y) {
     return true;
   }
   String full = joinPath(s->cwd, en.name);
-  if (g_selectSshKeyMode) {
-    g_selectedSshKeyPath = full;
-    g_sshKeyResultValid = true;
-    g_selectSshKeyMode = false;
-    mgr.pop();
+  if (fileSelecting(s)) {
+    mgr.finish(IntentResult(0, true, full));
     return true;
   }
-  if (isMp3(en.name)) {
-    musicPlay(full.c_str());
-    mgr.push(&musicApp);
-    return true;
-  }
-  if (isTextFile(en.name)) {
-    filesOpenText(s, full, en.name);
-    return true;
-  }
-  // 其他文件：也按文本预览（最多 12KB，控制字符会被过滤）
-  filesOpenText(s, full, en.name);
+  filesSendIntent(s, full, en.name);
   return true;
 }
 
 static bool filesEvent(void* p, const Event& e) {
   FilesState* s = (FilesState*)p;
-  int vis = FL_ROWS - (g_selectSshKeyMode ? 1 : 0);
-  int maxFirst = s->n > vis ? s->n - vis : 0;
-  if (e.type == Event::BACK) {
-    if (g_selectSshKeyMode) {
-      g_selectSshKeyMode = false;
-      g_selectedSshKeyPath = "";
-      g_sshKeyResultValid = true;
-      return true;
-    }
-    if (s->mode == FM_TEXT) {
+  if (s->kb.isOpen()) {
+    int r = s->kb.handleEvent(e);
+    if (r == 2) {
+      String v = String(s->kb.text());
+      v.trim();
+      s->kb.close();
+      if (s->renameMode) {
+        if (v.length() && v != ".." && v.indexOf('/') < 0) {
+          sdRename(s->editPath, joinPath(s->cwd, v));
+          s->notice = "已重命名";
+        }
+      } else {
+        sdWriteText(s->editPath, v);
+        s->notice = "已保存";
+      }
       s->mode = FM_LIST;
+      filesLoadDir(s, s->cwd);
       return true;
     }
-    if (s->cwd != SD_ROOT) {
-      filesLoadDir(s, parentOf(s->cwd));
-      return true;
-    }
-    return false;
+    if (r < 0) { s->kb.close(); s->mode = FM_LIST; filesLoadDir(s, s->cwd); return true; }
+    return r != 0;
   }
   // SD 未挂载：点按 / BOOT 重新尝试挂载
   if (!sdReady()) {
@@ -243,38 +388,76 @@ static bool filesEvent(void* p, const Event& e) {
     }
     return false;
   }
-  if (e.type == Event::SWIPE) {
-    if (s->mode == FM_TEXT) {
-      s->view.scrollBy(e.dy < 0 ? 3 : -3);
-    } else {
-      int step = e.dy < 0 ? 3 : -3;
-      s->first = constrain(s->first + step, 0, maxFirst);
+  if (s->mode == FM_ACTIONS) {
+    if (e.type == Event::BACK) { s->mode = FM_LIST; return true; }
+    if (e.type == Event::TAP) {
+      if (e.y >= ACT_Y0 && e.y < ACT_Y0 + s->actCount * ACT_RH) {
+        int idx = (e.y - ACT_Y0) / ACT_RH;
+        s->actSel = idx;
+        filesRunAction(s, idx);
+        return true;
+      }
+      s->mode = FM_LIST;
+      return true;
     }
+    if (e.type == Event::KEY)  { s->actSel = (s->actSel + s->actCount - 1) % s->actCount; return true; }
+    if (e.type == Event::KEY2) { s->actSel = (s->actSel + 1) % s->actCount; return true; }
+    return false;
+  }
+  if (s->mode == FM_TEXT) {
+    if (e.type == Event::BACK) { s->mode = FM_LIST; return true; }
+    if (e.type == Event::LONG_TAP) { filesOpenActions(s, s->textTitle, false); return true; }
+    if (e.type == Event::SWIPE) { s->view.scrollBy(e.dy < 0 ? 3 : -3); return true; }
+    if (e.type == Event::KEY)  { s->view.scrollBy(-5); return true; }
+    if (e.type == Event::KEY2) { s->view.scrollBy(5);  return true; }
+    if (e.type == Event::TAP)  { s->view.scrollBy(e.y > 110 ? 4 : -4); return true; }
+    return false;
+  }
+  int vis = FL_ROWS - (fileSelecting(s) ? 1 : 0);
+  int maxFirst = s->n > vis ? s->n - vis : 0;
+  if (e.type == Event::BACK) {
+    if (fileSelecting(s)) {
+      mgr.finish(IntentResult(0, false));
+      return true;
+    }
+    if (s->cwd != SD_ROOT) {
+      filesLoadDir(s, parentOf(s->cwd));
+      return true;
+    }
+    return false;
+  }
+  // 长按唤出操作列表（空白长按=新建菜单）
+  if (e.type == Event::LONG_TAP && !fileSelecting(s)) {
+    int rowOff = 0;
+    if (e.y >= FL_Y0 && e.y < FL_Y0 + FL_ROWS * FL_RH) {
+      int row = (e.y - FL_Y0) / FL_RH;
+      int idx = s->first + row - rowOff;
+      if (idx >= 0 && idx < s->n) {
+        SdEntry en = s->entries[idx];
+        filesOpenActions(s, en.name, en.isDir);
+        return true;
+      }
+    }
+    filesOpenActions(s, "", false);
+    return true;
+  }
+  if (e.type == Event::SWIPE) {
+    int step = e.dy < 0 ? 3 : -3;
+    s->first = constrain(s->first + step, 0, maxFirst);
     return true;
   }
   if (e.type == Event::KEY || e.type == Event::KEY2) {
-    int dir = (e.type == Event::KEY) ? -1 : 1;   // BOOT 向上翻，PWR 向下翻
-    if (s->mode == FM_TEXT) {
-      s->view.scrollBy(dir * 5);
-    } else {
-      int step = dir * 3;
-      s->first = constrain(s->first + step, 0, maxFirst);
-    }
+    int dir = (e.type == Event::KEY) ? -1 : 1;
+    s->first = constrain(s->first + dir * 3, 0, maxFirst);
     return true;
   }
-  if (e.type == Event::TAP) {
-    if (s->mode == FM_TEXT) {
-      s->view.scrollBy(e.y > 110 ? 4 : -4);
-      return true;
-    }
-    return filesTapList(s, e.x, e.y);
-  }
+  if (e.type == Event::TAP) return filesTapList(s, e.x, e.y);
   return false;
 }
 
 const App filesApp = {
   "files", filesCreate, filesDestroy, nullptr, nullptr,
-  filesDraw, filesEvent, 0
+  filesDraw, filesEvent, 0, filesOnIntent, nullptr
 };
 
 // ================================ Reader ================================

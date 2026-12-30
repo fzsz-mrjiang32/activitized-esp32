@@ -18,7 +18,8 @@
 // ============================== 远程（SSH / ADB / NC） ==============================
 // SSH：自研极简 SSH-2（curve25519-sha256 + aes128-ctr + hmac-sha2-256），
 //      支持密码与 SD 卡私钥（Ed25519 / RSA，经文件管理 Activity 选择）。
-// ADB：WiFi ADB 5555，host:version -> host:transport-any -> shell:。
+// ADB：先配对/连接，设备列表 + 操作列表（shell / fastboot / reboot / push），
+//      直连设备 5555 端口的 24 字节小端二进制协议（见 remote_stream.cpp）。
 // NC ：原始 TCP 双向会话。
 // 三者共用极简终端视图与软键盘输入；提示文案统一收敛到「关于」。
 
@@ -88,7 +89,10 @@ static bool keySignCb(void* ctx, const uint8_t* data, size_t len,
 
 // ------------------------- 状态 -------------------------
 enum RemoteMode : uint8_t { RM_SSH = 0, RM_ADB = 1, RM_NC = 2 };
-enum RmPhase : uint8_t { PH_CFG, PH_CONNECTING, PH_TERM, PH_ENDED, PH_ERR };
+enum RmPhase : uint8_t {
+  PH_CFG, PH_CONNECTING, PH_TERM, PH_ENDED, PH_ERR,
+  PH_ADB_LIST, PH_ADB_PAIR, PH_ADB_ACTIONS, PH_ADB_DEL, PH_ADB_PUSH
+};
 
 struct RemoteState {
   RemoteMode mode = RM_SSH;
@@ -109,12 +113,37 @@ struct RemoteState {
   int scroll = 0;
   uint32_t lastRx = 0;
   uint32_t lastKa = 0;
+
+  // ADB 设备列表 / 配对 / 操作
+  std::vector<String> adbDevs;
+  Button* adbListBtns[6] = {nullptr};   // 0=配对/连接设备，1..5=设备
+  ComponentPanel adbListPanel;
+  Button* adbPairFields[3] = {nullptr}; // IP / 端口 / 配对码
+  Button* adbPairOk = nullptr;
+  ComponentPanel adbPairPanel;
+  Button* adbActBtns[5] = {nullptr};
+  ComponentPanel adbActPanel;
+  Button* adbPushPick = nullptr;
+  Button* adbPushRemoteBtn = nullptr;
+  Button* adbPushGo = nullptr;
+  ComponentPanel adbPushPanel;
+  String adbHost, adbPairCode, adbPushLocal, adbPushRemote;
+  uint16_t adbPort = 5555;
+  int adbActIdx = -1, adbDelIdx = -1;
+  AdbService adbSvc = AS_SHELL;
+  bool adbOneShot = false;
+  String adbNotice;
 };
 
 static const int CFG_X = 5, CFG_W = 190, CFG_H = 22, CFG_GAP = 3, CFG_Y0 = 44;
 static const int CFG_BTN_Y = 172, CFG_BTN_H = 26;
 COMPONENT_ASSERT_TOUCHABLE(CFG_W, CFG_H);
 COMPONENT_ASSERT_TOUCHABLE(CFG_W, CFG_BTN_H);
+
+static const int ADB_LIST_Y0 = 44, ADB_LIST_RH = 24, ADB_LIST_MAX = 5;
+static const int ADB_ACT_Y0 = 68, ADB_ACT_RH = 24, ADB_ACT_N = 5;
+COMPONENT_ASSERT_TOUCHABLE(CFG_W, ADB_LIST_RH);
+COMPONENT_ASSERT_TOUCHABLE(CFG_W, ADB_ACT_RH);
 
 static const int TERM_ROWS = 12;
 static const int TERM_Y = 29, TERM_LH = 14;
@@ -153,6 +182,102 @@ static uint16_t modeDefaultPort(RemoteMode m) {
   return m == RM_SSH ? 22 : (m == RM_ADB ? 5555 : 23);
 }
 
+// ------------------------- ADB 设备记录 -------------------------
+static const char* kAdbDevFile = "/.act.data/adb_devices.txt";
+
+static void adbLoadDevs(RemoteState* s) {
+  s->adbDevs.clear();
+  String txt;
+  if (!sdReadText(kAdbDevFile, txt)) return;
+  int start = 0;
+  while (start < txt.length() && (int)s->adbDevs.size() < 5) {
+    int nl = txt.indexOf('\n', start);
+    String line = (nl < 0) ? txt.substring(start) : txt.substring(start, nl);
+    line.trim();
+    if (line.length()) s->adbDevs.push_back(line);
+    if (nl < 0) break;
+    start = nl + 1;
+  }
+}
+
+static void adbSaveDevs(RemoteState* s) {
+  String txt;
+  for (size_t i = 0; i < s->adbDevs.size(); i++) {
+    txt += s->adbDevs[i];
+    txt += '\n';
+  }
+  sdWriteText(kAdbDevFile, txt);
+}
+
+static bool adbAddDev(RemoteState* s, const String& host, uint16_t port) {
+  String rec = host + ":" + String(port);
+  for (size_t i = 0; i < s->adbDevs.size(); i++)
+    if (s->adbDevs[i] == rec) return false;
+  if (s->adbDevs.size() >= 5) s->adbDevs.erase(s->adbDevs.begin());
+  s->adbDevs.push_back(rec);
+  adbSaveDevs(s);
+  return true;
+}
+
+static bool parseHostPort(const String& in, String& host, uint16_t& port, uint16_t defPort) {
+  String s = in;
+  s.trim();
+  if (!s.length()) return false;
+  int colon = s.lastIndexOf(':');
+  if (colon >= 0) {
+    host = s.substring(0, colon);
+    long p = s.substring(colon + 1).toInt();
+    if (p < 1 || p > 65535) return false;
+    port = (uint16_t)p;
+  } else {
+    host = s;
+    port = defPort;
+  }
+  return host.length() > 0;
+}
+
+static void adbRefreshListBtns(RemoteState* s) {
+  s->adbListPanel.clear();
+  s->adbListBtns[0]->setLabel("配对 / 连接设备");
+  s->adbListPanel.add(s->adbListBtns[0]);
+  for (int i = 0; i < ADB_LIST_MAX; i++) {
+    Button* b = s->adbListBtns[i + 1];
+    if (i < (int)s->adbDevs.size()) {
+      b->setBox(CBox(CFG_X, ADB_LIST_Y0 + (i + 1) * ADB_LIST_RH, CFG_W, ADB_LIST_RH - 1));
+      b->setLabel(s->adbDevs[i]);
+      s->adbListPanel.add(b);
+    } else {
+      b->setBox(CBox(-100, -100, 1, 1));
+      b->setLabel("");
+    }
+  }
+  s->adbListPanel.focus(0);
+}
+
+static void adbSyncPairBtns(RemoteState* s) {
+  char pb[12];
+  snprintf(pb, sizeof(pb), "%u", (unsigned)s->adbPort);
+  s->adbPairFields[0]->setLabel(String("主机: ") + (s->adbHost.length() ? s->adbHost : "192.168.1.x"));
+  s->adbPairFields[1]->setLabel(String("端口: ") + pb);
+  s->adbPairFields[2]->setLabel(String("配对码: ") + (s->adbPairCode.length() ? "******" : "无（直连）"));
+}
+
+static void adbSyncPushBtns(RemoteState* s) {
+  String src = s->adbPushLocal.length()
+      ? s->adbPushLocal.substring(s->adbPushLocal.lastIndexOf('/') + 1)
+      : String("（未选择文件）");
+  s->adbPushPick->setLabel(String("选择 SD 文件: ") + src);
+  s->adbPushRemoteBtn->setLabel(String("设备路径: ") +
+      (s->adbPushRemote.length() ? s->adbPushRemote : "/sdcard/"));
+}
+
+static void adbSyncActBtns(RemoteState* s) {
+  static const char* kLabels[ADB_ACT_N] = {
+    "adb shell", "adb fastboot", "adb reboot", "adb push", "删除设备记录"
+  };
+  for (int i = 0; i < ADB_ACT_N; i++) s->adbActBtns[i]->setLabel(kLabels[i]);
+}
+
 // 根据模式决定可见字段：SSH 五项，ADB/NC 仅主机+端口
 static void rmUpdateFields(RemoteState* s) {
   s->panel.clear();
@@ -168,7 +293,6 @@ static void rmUpdateFields(RemoteState* s) {
       s->fields[i]->setBox(CBox(-100, -100, 1, 1));
     }
   }
-  // 连接按钮必须加入 panel 才会被绘制与命中（否则只创建了对象却看不见）
   if (s->connectBtn) s->panel.add(s->connectBtn);
   s->panel.focus(0);
 }
@@ -193,13 +317,92 @@ static void rmSyncLabels(RemoteState* s) {
   }
 }
 
-// ------------------------- 连接 -------------------------
+// ------------------------- 连接动作 -------------------------
 static void rmStart(RemoteState* s) {
   if (s->host.length() == 0) { s->err = "请先填写主机地址"; s->phase = PH_ERR; return; }
   if (s->mode == RM_SSH && s->user.length() == 0) { s->err = "请先填写用户名"; s->phase = PH_ERR; return; }
   if (!netConnected()) { s->err = "未连接 WiFi"; s->phase = PH_ERR; return; }
   s->err = "";
+  s->adbSvc = AS_SHELL;
+  s->adbOneShot = false;
   s->phase = PH_CONNECTING;
+}
+
+static void adbRunAction(RemoteState* s, AdbService svc) {
+  if (!netConnected()) { s->err = "未连接 WiFi"; s->phase = PH_ERR; return; }
+  if (svc == AS_PUSH && (!s->adbPushLocal.length() || !s->adbPushRemote.length())) {
+    s->err = "请先选择文件并填写设备路径"; s->phase = PH_ERR; return;
+  }
+  s->err = "";
+  s->adbSvc = svc;
+  s->adbOneShot = (svc != AS_SHELL);
+  s->phase = PH_CONNECTING;
+}
+
+static void adbPairSubmit(RemoteState* s) {
+  if (!netConnected()) { s->err = "未连接 WiFi"; s->phase = PH_ERR; return; }
+  if (s->adbHost.length() == 0) { s->err = "请先填写主机 IP"; s->phase = PH_ERR; return; }
+  if (s->adbPairCode.length() == 6) {
+    String perr;
+    if (!adbPairWifi(s->adbHost.c_str(), s->adbPort, s->adbPairCode.c_str(), perr)) {
+      s->err = perr;
+      s->phase = PH_ERR;
+      return;
+    }
+    s->adbPairCode = "";
+    s->adbPort = 5555;
+    adbSyncPairBtns(s);
+  }
+  // 无配对码（或配对成功后）：直连 shell 验证并保存设备记录
+  adbAddDev(s, s->adbHost, s->adbPort);
+  adbRefreshListBtns(s);
+  s->adbSvc = AS_SHELL;
+  s->adbOneShot = false;
+  s->adbNotice = "";
+  s->phase = PH_CONNECTING;
+}
+
+static void adbOpenPair(RemoteState* s) {
+  s->adbHost = "";
+  s->adbPort = 5555;
+  s->adbPairCode = "";
+  adbSyncPairBtns(s);
+  s->phase = PH_ADB_PAIR;
+}
+
+static void adbActRun(RemoteState* s, int hit) {
+  if (hit < 0 || hit >= ADB_ACT_N) return;
+  s->adbActIdx = hit;
+  if (hit == 4) {
+    s->adbDelIdx = -1;
+    for (size_t i = 0; i < s->adbDevs.size(); i++)
+      if (s->adbDevs[i] == s->adbHost + ":" + String(s->adbPort)) { s->adbDelIdx = (int)i; break; }
+    if (s->adbDelIdx >= 0) { s->phase = PH_ADB_DEL; return; }
+    s->adbNotice = "记录已不存在";
+    return;
+  }
+  if (hit == 3) {
+    s->adbPushLocal = "";
+    s->adbPushRemote = "";
+    adbSyncPushBtns(s);
+    s->phase = PH_ADB_PUSH;
+    return;
+  }
+  adbRunAction(s, hit == 0 ? AS_SHELL : (hit == 1 ? AS_REBOOT_BL : AS_REBOOT));
+}
+
+static void adbPairEdit(RemoteState* s, int f) {
+  s->editField = f;
+  if (f == 0) s->kb.open("主机 IP", s->adbHost.c_str(), 63, false);
+  else if (f == 1) {
+    char pb[12]; snprintf(pb, sizeof(pb), "%u", (unsigned)s->adbPort);
+    s->kb.open("端口", pb, 5, false);
+  } else s->kb.open("配对码(可空)", s->adbPairCode.c_str(), 6, false);
+}
+
+static void adbPushPickFile(RemoteState* s) {
+  (void)s;
+  mgr.startActivity(Intent(IA_PICK_PUSH, "files"), IR_PICK_PUSH);
 }
 
 static void rmApplyField(RemoteState* s, int field, String v) {
@@ -236,9 +439,7 @@ static void rmActivate(RemoteState* s, int idx) {
     case 4:
       if (s->mode == RM_SSH) {
         s->editField = -1;
-        g_selectSshKeyMode = true;
-        g_selectedSshKeyPath = "";
-        mgr.push(&filesApp);
+        mgr.startActivity(Intent(IA_PICK_KEY, "files"), IR_PICK_KEY);
       }
       break;
   }
@@ -263,6 +464,11 @@ static void drawTerm(RemoteState* s, Canvas& c) {
   }
 }
 
+static void drawModeTabs(Canvas& c, RemoteMode mode) {
+  const char* modes[3] = {"SSH", "ADB", "NC"};
+  uiTabs(c, modes, 3, (int)mode);
+}
+
 static void rmDraw(void* p, Canvas& c) {
   RemoteState* s = (RemoteState*)p;
   c.fillScreen(0);
@@ -271,8 +477,11 @@ static void rmDraw(void* p, Canvas& c) {
   if (s->phase == PH_TERM || s->phase == PH_ENDED) { drawTerm(s, c); return; }
 
   if (s->phase == PH_CONNECTING) {
-    txtCenter(c, SCR_W / 2, 90, "连接中...", TF_BODY);
-    txtCenter(c, SCR_W / 2, 118, txtEllipsize(c, s->host, 184, TF_SMALL).c_str(), TF_SMALL);
+    txtCenter(c, SCR_W / 2, 90,
+              s->adbOneShot ? "ADB 执行中..." : "连接中...", TF_BODY);
+    txtCenter(c, SCR_W / 2, 118,
+              txtEllipsize(c, s->adbOneShot ? s->adbHost : s->host, 184, TF_SMALL).c_str(),
+              TF_SMALL);
     return;
   }
   if (s->phase == PH_ERR) {
@@ -280,20 +489,42 @@ static void rmDraw(void* p, Canvas& c) {
     std::vector<String> lines;
     txtWrap(c, s->err, 180, TF_SMALL, lines);
     int y = 96;
-    for (size_t i = 0; i < lines.size() && i < 5; i++) { txtCenter(c, SCR_W / 2, y, lines[i].c_str(), TF_SMALL); y += 15; }
+    for (size_t i = 0; i < lines.size() && i < 5; i++) {
+      txtCenter(c, SCR_W / 2, y, lines[i].c_str(), TF_SMALL);
+      y += 15;
+    }
     return;
   }
 
-  // 配置页：模式标签（SSH / ADB / NC）
-  const char* modes[3] = {"SSH", "ADB", "NC"};
-  for (int i = 0; i < 3; i++) {
-    int x = 6 + i * 64;
-    if (i == (int)s->mode) {
-      c.fillRect(x, 35, 58, 2, 1);
-      txtCenter(c, x + 29, 30, modes[i], TF_SMALL);
-    } else txtCenter(c, x + 29, 30, modes[i], TF_SMALL);
+  drawModeTabs(c, s->mode);
+
+  if (s->mode == RM_ADB) {
+    if (s->phase == PH_ADB_LIST) {
+      s->adbListPanel.draw(c);
+      uiFooterHint(c, "长按记录可删");
+    } else if (s->phase == PH_ADB_PAIR) {
+      s->adbPairPanel.draw(c);
+      txtCenter(c, SCR_W / 2, 162, "无配对码直连 5555；", TF_SMALL);
+      txtCenter(c, SCR_W / 2, 178, "有配对码填入配对端口", TF_SMALL);
+    } else if (s->phase == PH_ADB_ACTIONS) {
+      txtDraw(c, 6, 54, txtEllipsize(c, s->adbHost + ":" + String(s->adbPort), 186, TF_SMALL).c_str(), TF_SMALL);
+      s->adbActPanel.draw(c);
+      if (s->adbNotice.length())
+        uiFooterHint(c, s->adbNotice.c_str());
+    } else if (s->phase == PH_ADB_DEL) {
+      txtCenter(c, SCR_W / 2, 70, "删除设备记录？", TF_MID);
+      if (s->adbDelIdx >= 0 && s->adbDelIdx < (int)s->adbDevs.size())
+        txtCenter(c, SCR_W / 2, 100, txtEllipsize(c, s->adbDevs[s->adbDelIdx], 180, TF_SMALL).c_str(), TF_SMALL);
+      txtCenter(c, SCR_W / 2, 150, "点按确认 / BOOT 取消", TF_SMALL);
+    } else if (s->phase == PH_ADB_PUSH) {
+      txtDraw(c, 6, 27, "adb push 推送文件", TF_SMALL);
+      s->adbPushPanel.draw(c);
+      txtCenter(c, SCR_W / 2, 155, "源文件来自 SD 卡，", TF_SMALL);
+      txtCenter(c, SCR_W / 2, 171, "设备路径如 /sdcard/a.txt", TF_SMALL);
+    }
+    return;
   }
-  c.drawLine(0, 40, SCR_W - 1, 40, 1);
+
   s->panel.draw(c);
 }
 
@@ -305,21 +536,6 @@ static void rmOpenInput(RemoteState* s) {
 
 static bool rmEvent(void* p, const Event& e) {
   RemoteState* s = (RemoteState*)p;
-
-  // 仅当文件管理给出明确选择结果时同步（避免正常进入就清掉 NVS 中已保存的密钥路径）
-  if (g_sshKeyResultValid && !g_selectSshKeyMode) {
-    g_sshKeyResultValid = false;
-    s->keyPath = g_selectedSshKeyPath;
-    s->key.clear();
-    if (s->keyPath.length() && sshKeyLoadFile(s->keyPath, s->key.key)) {
-      if (!sshKeyPublic(s->key.key, s->key.alg, s->key.pubBlob)) {
-        s->key.clear();
-        s->err = "私钥格式/加密不支持";
-      }
-    }
-    rmSave(s);
-    rmSyncLabels(s);
-  }
 
   if (s->kb.isOpen()) {
     int r = s->kb.handleEvent(e);
@@ -337,6 +553,20 @@ static bool rmEvent(void* p, const Event& e) {
         int f = s->editField;
         s->kb.close();
         if (f >= 0 && f < 4) rmApplyField(s, f, v);
+      } else if (s->phase == PH_ADB_PAIR) {
+        String v = String(s->kb.text());
+        int f = s->editField;
+        s->kb.close();
+        v.trim();
+        if (f == 0) s->adbHost = v;
+        else if (f == 1) { long p = v.toInt(); if (p >= 1 && p <= 65535) s->adbPort = (uint16_t)p; }
+        else if (f == 2) { s->adbPairCode = v; if (s->adbPairCode.length() < 6) s->adbPairCode = ""; }
+        adbSyncPairBtns(s);
+      } else if (s->phase == PH_ADB_PUSH && s->editField == 7) {
+        s->adbPushRemote = String(s->kb.text());
+        s->adbPushRemote.trim();
+        s->kb.close();
+        adbSyncPushBtns(s);
       } else s->kb.close();
       return true;
     }
@@ -359,21 +589,39 @@ static bool rmEvent(void* p, const Event& e) {
                       (unsigned long)(millis() - t0), s->ssh.error().c_str(),
                       s->ssh.hostKeyFingerprint().c_str());
         if (!ok) s->err = String(s->ssh.error().c_str());
-      } else {
-        RemoteKind rk = (s->mode == RM_ADB) ? RK_ADB : RK_NC;
+      } else if (s->mode == RM_ADB) {
         s->stream.setOutput(s, remoteTermFeed);
-        ok = s->stream.connect(rk, s->host.c_str(), s->port, 8000);
-        Serial.printf("[remote] %s ok=%d %lums err=%s\n",
-                      rk == RK_ADB ? "adb" : "nc", (int)ok,
+        ok = s->stream.connectAdb(s->adbHost.c_str(), s->adbPort, s->adbSvc,
+                                  s->adbPushLocal.length() ? s->adbPushLocal.c_str() : nullptr,
+                                  s->adbPushRemote.length() ? s->adbPushRemote.c_str() : nullptr,
+                                  8000);
+        Serial.printf("[remote] adb svc=%u ok=%d %lums err=%s\n",
+                      (unsigned)s->adbSvc, (int)ok,
+                      (unsigned long)(millis() - t0), s->stream.error().c_str());
+        if (!ok) s->err = s->stream.error();
+      } else {
+        s->stream.setOutput(s, remoteTermFeed);
+        ok = s->stream.connect(RK_NC, s->host.c_str(), s->port, 8000);
+        Serial.printf("[remote] nc ok=%d %lums err=%s\n", (int)ok,
                       (unsigned long)(millis() - t0), s->stream.error().c_str());
         if (!ok) s->err = s->stream.error();
       }
       if (ok) {
-        s->term.reset();
-        s->phase = PH_TERM;
-        s->scroll = 0;
-        s->lastRx = 0;
-        s->lastKa = millis();
+        if (s->adbOneShot) {
+          s->adbNotice = s->adbSvc == AS_PUSH ? "推送完成"
+                       : s->adbSvc == AS_REBOOT_BL ? "已进入 fastboot"
+                       : "已发送重启";
+          s->phase = PH_ADB_ACTIONS;
+          s->adbPushLocal = "";
+          s->adbPushRemote = "";
+          adbSyncPushBtns(s);
+        } else {
+          s->term.reset();
+          s->phase = PH_TERM;
+          s->scroll = 0;
+          s->lastRx = 0;
+          s->lastKa = millis();
+        }
       } else {
         if (s->mode == RM_SSH) s->ssh.disconnect();
         else s->stream.disconnect();
@@ -413,6 +661,56 @@ static bool rmEvent(void* p, const Event& e) {
     return false;
   }
 
+  // ---------------- ADB 列表 / 配对 / 操作 / 推送 ----------------
+  if (s->mode == RM_ADB && s->phase == PH_ADB_LIST) {
+    if (e.type == Event::LONG_TAP) {
+      int row = (e.y - ADB_LIST_Y0) / ADB_LIST_RH - 1;
+      if (row >= 0 && row < (int)s->adbDevs.size()) {
+        s->adbDelIdx = row;
+        s->adbActIdx = -1;
+        s->phase = PH_ADB_DEL;
+        return true;
+      }
+      return false;
+    }
+    if (e.type == Event::BACK) { s->phase = PH_CFG; return true; }
+    bool changed = s->adbListPanel.handle(e);
+    return changed;
+  }
+  if (s->mode == RM_ADB && s->phase == PH_ADB_PAIR) {
+    if (e.type == Event::BACK) { s->phase = PH_ADB_LIST; return true; }
+    return s->adbPairPanel.handle(e);
+  }
+  if (s->mode == RM_ADB && s->phase == PH_ADB_ACTIONS) {
+    if (e.type == Event::BACK) { s->phase = PH_ADB_LIST; adbLoadDevs(s); adbRefreshListBtns(s); return true; }
+    return s->adbActPanel.handle(e);
+  }
+  if (s->mode == RM_ADB && s->phase == PH_ADB_DEL) {
+    if (e.type == Event::BACK) {
+      s->phase = s->adbActIdx >= 0 ? PH_ADB_ACTIONS : PH_ADB_LIST;
+      s->adbDelIdx = -1;
+      s->adbActIdx = -1;
+      return true;
+    }
+    if (e.type == Event::TAP || e.type == Event::CONFIRM) {
+      if (s->adbDelIdx >= 0 && s->adbDelIdx < (int)s->adbDevs.size()) {
+        s->adbDevs.erase(s->adbDevs.begin() + s->adbDelIdx);
+        adbSaveDevs(s);
+      }
+      s->adbDelIdx = -1;
+      s->adbActIdx = -1;
+      s->adbNotice = "已删除记录";
+      s->phase = PH_ADB_LIST;
+      adbRefreshListBtns(s);
+      return true;
+    }
+    return false;
+  }
+  if (s->mode == RM_ADB && s->phase == PH_ADB_PUSH) {
+    if (e.type == Event::BACK) { s->phase = PH_ADB_ACTIONS; return true; }
+    return s->adbPushPanel.handle(e);
+  }
+
   if (s->phase == PH_CFG) {
     if (e.type == Event::TAP && e.y < 40) {
       for (int i = 0; i < 3; i++) {
@@ -423,6 +721,11 @@ static bool rmEvent(void* p, const Event& e) {
             rmUpdateFields(s);
             rmSave(s);
             rmSyncLabels(s);
+            if (s->mode == RM_ADB) {
+              adbLoadDevs(s);
+              adbRefreshListBtns(s);
+              s->phase = PH_ADB_LIST;
+            }
           }
           return true;
         }
@@ -434,12 +737,17 @@ static bool rmEvent(void* p, const Event& e) {
     return changed;
   }
   if (s->phase == PH_CONNECTING) {
-    if (e.type == Event::BACK) { s->phase = PH_CFG; return true; }
+    if (e.type == Event::BACK) {
+      s->phase = s->adbOneShot ? PH_ADB_ACTIONS : PH_CFG;
+      return true;
+    }
     return false;
   }
   if (s->phase == PH_ERR) {
     if (e.type == Event::TAP || e.type == Event::BACK || e.type == Event::CONFIRM) {
-      s->phase = PH_CFG; s->err = ""; return true;
+      s->phase = s->mode == RM_ADB ? PH_ADB_LIST : PH_CFG;
+      s->err = "";
+      return true;
     }
     return false;
   }
@@ -456,14 +764,18 @@ static bool rmEvent(void* p, const Event& e) {
     }
     if (e.type == Event::BACK) {
       if (s->mode == RM_SSH) s->ssh.disconnect(); else s->stream.disconnect();
-      s->phase = PH_CFG; s->err = ""; return true;
+      s->phase = s->mode == RM_ADB ? PH_ADB_LIST : PH_CFG;
+      s->err = "";
+      return true;
     }
     return false;
   }
   if (s->phase == PH_ENDED) {
     if (e.type == Event::TAP || e.type == Event::BACK || e.type == Event::CONFIRM) {
       if (s->mode == RM_SSH) s->ssh.disconnect(); else s->stream.disconnect();
-      s->phase = PH_CFG; s->err = ""; return true;
+      s->phase = s->mode == RM_ADB ? PH_ADB_LIST : PH_CFG;
+      s->err = "";
+      return true;
     }
     return false;
   }
@@ -471,14 +783,32 @@ static bool rmEvent(void* p, const Event& e) {
 }
 
 // ------------------------- 生命周期 -------------------------
-// 隐藏字段用无效尺寸的 Box，ComponentPanel 会自动拒绝（不改变可见字段布局）
-static const CBox kHiddenBox(-100, -100, 1, 1);
+// 标准 Intent 结果回调：取代原先在 rmEvent 开头轮询全局结果标志
+static void rmOnResult(void* p, const IntentResult& r) {
+  RemoteState* s = (RemoteState*)p;
+  if (r.requestCode == IR_PICK_KEY) {
+    s->keyPath = r.ok ? r.data : "";
+    s->key.clear();
+    if (s->keyPath.length() && sshKeyLoadFile(s->keyPath, s->key.key)) {
+      if (!sshKeyPublic(s->key.key, s->key.alg, s->key.pubBlob)) {
+        s->key.clear();
+        s->err = "私钥格式/加密不支持";
+      }
+    }
+    rmSave(s);
+    rmSyncLabels(s);
+  } else if (r.requestCode == IR_PICK_PUSH && r.ok && r.data.length()) {
+    s->adbPushLocal = String(SD_MOUNT) + r.data;
+    String base = r.data.substring(r.data.lastIndexOf('/') + 1);
+    if (s->adbPushRemote.length() == 0 || s->adbPushRemote.endsWith("/"))
+      s->adbPushRemote += base;
+    adbSyncPushBtns(s);
+  }
+}
 
 static void* rmCreate() {
   RemoteState* s = new RemoteState();
   rmLoad(s);
-  g_sshKeyResultValid = false;
-  g_selectedSshKeyPath = s->keyPath;
   ssh::Transport tr;
   tr.ctx = &s_sock;
   tr.open = tcpOpen; tr.read = tcpRead; tr.write = tcpWrite;
@@ -493,7 +823,71 @@ static void* rmCreate() {
   s->connectBtn = new Button(CBox(CFG_X, CFG_BTN_Y, CFG_W, CFG_BTN_H), "连接",
              [s]() { rmStart(s); }, 5, false, TF_BODY,
              Button::ALIGN_CENTER, Button::STYLE_BOX);
-  rmUpdateFields(s);   // 内部把 connectBtn 一并加入 panel，保证绘制与命中
+  rmUpdateFields(s);
+
+  // ADB 列表：首项配对/连接 + 最多 5 条设备记录
+  s->adbListBtns[0] = new Button(CBox(CFG_X, ADB_LIST_Y0, CFG_W, ADB_LIST_RH - 1),
+      "配对 / 连接设备", [s]() { adbOpenPair(s); },
+      0, true, TF_SMALL, Button::ALIGN_LEFT, Button::STYLE_BOX);
+  for (int i = 0; i < ADB_LIST_MAX; i++) {
+    s->adbListBtns[i + 1] = new Button(
+        CBox(CFG_X, ADB_LIST_Y0 + (i + 1) * ADB_LIST_RH, CFG_W, ADB_LIST_RH - 1),
+        "", [s, i]() {
+          if (!parseHostPort(s->adbDevs[i], s->adbHost, s->adbPort, 5555)) return;
+          s->adbActIdx = -1;
+          s->adbNotice = "";
+          adbSyncActBtns(s);
+          s->phase = PH_ADB_ACTIONS;
+        }, (uint8_t)(i + 1), true, TF_SMALL, Button::ALIGN_LEFT, Button::STYLE_LINE);
+  }
+
+  // ADB 配对/连接页
+  for (int i = 0; i < 3; i++) {
+    s->adbPairFields[i] = new Button(
+        CBox(CFG_X, CFG_Y0 + i * (CFG_H + CFG_GAP), CFG_W, CFG_H),
+        "", [s, i]() { adbPairEdit(s, i); }, (uint8_t)i,
+        true, TF_SMALL, Button::ALIGN_LEFT, Button::STYLE_LINE);
+    s->adbPairPanel.add(s->adbPairFields[i]);
+  }
+  s->adbPairOk = new Button(CBox(CFG_X, 126, CFG_W, 26), "连接 / 配对",
+      [s]() { adbPairSubmit(s); }, 3, false, TF_BODY,
+      Button::ALIGN_CENTER, Button::STYLE_BOX);
+  s->adbPairPanel.add(s->adbPairOk);
+  s->adbPairPanel.focus(0);
+  adbSyncPairBtns(s);
+
+  // ADB 操作列表
+  for (int i = 0; i < ADB_ACT_N; i++) {
+    s->adbActBtns[i] = new Button(
+        CBox(CFG_X, ADB_ACT_Y0 + i * ADB_ACT_RH, CFG_W, ADB_ACT_RH - 1),
+        "", [s, i]() { adbActRun(s, i); }, (uint8_t)i,
+        false, TF_SMALL, Button::ALIGN_LEFT, Button::STYLE_LINE);
+    s->adbActPanel.add(s->adbActBtns[i]);
+  }
+  s->adbActPanel.focus(0);
+  adbSyncActBtns(s);
+
+  // ADB push 页
+  s->adbPushPick = new Button(CBox(CFG_X, 44, CFG_W, 24), "选择 SD 文件",
+      [s]() { adbPushPickFile(s); }, 0, true, TF_SMALL,
+      Button::ALIGN_LEFT, Button::STYLE_BOX);
+  s->adbPushRemoteBtn = new Button(CBox(CFG_X, 72, CFG_W, 22), "设备路径",
+      [s]() {
+        s->editField = 7;
+        s->kb.open("设备路径", s->adbPushRemote.c_str(), 120, false);
+      }, 1, true, TF_SMALL, Button::ALIGN_LEFT, Button::STYLE_LINE);
+  s->adbPushGo = new Button(CBox(CFG_X, 104, CFG_W, 26), "开始推送",
+      [s]() { adbRunAction(s, AS_PUSH); }, 2, false, TF_BODY,
+      Button::ALIGN_CENTER, Button::STYLE_BOX);
+  s->adbPushPanel.add(s->adbPushPick);
+  s->adbPushPanel.add(s->adbPushRemoteBtn);
+  s->adbPushPanel.add(s->adbPushGo);
+  s->adbPushPanel.focus(0);
+  adbSyncPushBtns(s);
+
+  adbLoadDevs(s);
+  adbRefreshListBtns(s);
+  if (s->mode == RM_ADB) s->phase = PH_ADB_LIST;
 
   s->panel.focus(0);
   rmSyncLabels(s);
@@ -509,10 +903,17 @@ static void rmDestroy(void* p) {
   if (s->mode == RM_SSH) s->ssh.disconnect(); else s->stream.disconnect();
   for (int i = 0; i < 5; i++) delete s->fields[i];
   delete s->connectBtn;
+  for (int i = 0; i < 6; i++) delete s->adbListBtns[i];
+  for (int i = 0; i < 3; i++) delete s->adbPairFields[i];
+  delete s->adbPairOk;
+  for (int i = 0; i < ADB_ACT_N; i++) delete s->adbActBtns[i];
+  delete s->adbPushPick;
+  delete s->adbPushRemoteBtn;
+  delete s->adbPushGo;
   delete s;
 }
 
 const App remoteApp = {
   "remote", rmCreate, rmDestroy, nullptr, nullptr,
-  rmDraw, rmEvent, 200
+  rmDraw, rmEvent, 200, nullptr, rmOnResult
 };

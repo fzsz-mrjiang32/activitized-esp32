@@ -185,6 +185,9 @@ bool Touch::poll(TouchEvent& ev) {
       ev.type = TouchEvent::SWIPE;
       ev.x = _sx; ev.y = _sy;
       ev.dx = dx; ev.dy = dy;
+    } else if (now - _downMs >= 600) {
+      ev.type = TouchEvent::LONG;   // 长按唤出操作列表
+      ev.x = _lx; ev.y = _ly;
     } else if (now - _downMs < 1200) {
       ev.type = TouchEvent::TAP;
       // 用抬手前平滑后的位置，比按下第一帧准

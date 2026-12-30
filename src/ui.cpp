@@ -124,8 +124,8 @@ void uiIconScaled(Canvas& c, uint8_t kind, int16_t x, int16_t y, int16_t size, u
 
 // ----------------------------- 组件 -----------------------------
 void uiCard(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, bool filled) {
-  if (filled) c.fillRoundRect(x, y, w, h, 4, 1);
-  else        c.drawRoundRect(x, y, w, h, 4, 1);
+  if (filled) c.fillRoundRect(x, y, w, h, UI_RADIUS, 1);
+  else        c.drawRoundRect(x, y, w, h, UI_RADIUS, 1);
 }
 
 void uiBar(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, uint8_t pct) {
@@ -209,4 +209,34 @@ void uiDivider(Canvas& c, int16_t y, int16_t x0, int16_t x1) {
 void uiOutlined(Canvas& c, int16_t x, int16_t y, int16_t w, int16_t h, bool active) {
   c.drawRoundRect(x, y, w, h, UI_RADIUS, 1);
   if (active) c.fillRect(x + 2, y + h - 2, w - 4, 2, 1);   // Material tab 激活指示条
+}
+
+void uiPageHeader(Canvas& c, const char* title) {
+  String t = txtEllipsize(c, String(title ? title : ""), 186, TF_SMALL);
+  txtDraw(c, 6, UI_HEADER_Y, t.c_str(), TF_SMALL);
+  c.drawLine(0, UI_DIVIDER_Y, SCR_W - 1, UI_DIVIDER_Y, 1);
+}
+
+void uiFooterHint(Canvas& c, const char* hint) {
+  if (!hint || !hint[0]) return;
+  String t = txtEllipsize(c, String(hint), 190, TF_SMALL);
+  txtRight(c, 196, UI_FOOTER_Y, t.c_str(), TF_SMALL);
+}
+
+void uiTabs(Canvas& c, const char* const* names, int n, int active) {
+  for (int i = 0; i < n; i++) {
+    int x = 4 + i * UI_TAB_PITCH;
+    txtCenter(c, x + UI_TAB_W / 2, UI_TAB_Y + 16, names[i], TF_SMALL);
+    if (i == active) c.fillRect(x, UI_TAB_Y + UI_TAB_H - 2, UI_TAB_W, 2, 1);
+  }
+  c.drawLine(0, UI_TAB_Y + UI_TAB_H, SCR_W - 1, UI_TAB_Y + UI_TAB_H, 1);
+}
+
+void uiActionList(Canvas& c, const char* const* labels, int n, int sel,
+                  int16_t y0, int16_t rh) {
+  for (int i = 0; i < n; i++) {
+    int y = y0 + i * rh;
+    uiOutlined(c, 5, y, 190, rh - 2, i == sel);
+    txtCenter(c, 100, y + rh / 2 + 4, labels[i], TF_BODY);
+  }
 }

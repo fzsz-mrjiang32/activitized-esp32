@@ -5,7 +5,7 @@
 // FT6336 触摸：上报“点击”和“滑动”两种手势。
 // 点击在松手时上报（用最后一次稳定采样点），滑动在松手时带总位移上报。
 struct TouchEvent {
-  enum Type : uint8_t { NONE, TAP, SWIPE } type = NONE;
+  enum Type : uint8_t { NONE, TAP, SWIPE, LONG } type = NONE;
   int16_t x = 0, y = 0;    // TAP: 最终位置；SWIPE: 起点
   int16_t dx = 0, dy = 0;  // SWIPE: 位移（向上滑 dy<0）
   int16_t rawX = 0, rawY = 0;  // 芯片原始坐标（校准前）

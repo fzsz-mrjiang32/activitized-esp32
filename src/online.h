@@ -22,9 +22,17 @@ struct OnlineSong {
   uint8_t  source = SRC_NETEASE;
 };
 
+// 搜索类别：单曲 / 专辑 / 歌手
+enum SearchKind : uint8_t { SK_SONG = 0, SK_ALBUM = 1, SK_ARTIST = 2 };
+
 // 搜索（分页：page 从 1 开始，limit 固定 10）。返回本页条数，totalOut 为总命中数。
 int  onlineSearch(const String& keyword, uint8_t source, int page,
                   OnlineSong* out, int max, int* totalOut = nullptr);
+// 按类别搜索（专辑/歌手结果填入 albumId/artistId，点击后用 onlineAlbumTracks/onlineArtistTracks 展开）
+int  onlineSearchKind(const String& keyword, uint8_t source, uint8_t kind, int page,
+                      OnlineSong* out, int max, int* totalOut = nullptr);
+// 最近一次搜索是否因网络/HTTP 失败（用于区分"连接失败"与"真的无结果"）
+bool onlineLastFailed();
 
 // 根据歌曲信息解析可播放直链；无法播放时返回空串
 String onlineResolveStream(OnlineSong& song);
@@ -36,7 +44,7 @@ int  onlineArtistTracks(uint8_t source, const String& artistId, OnlineSong* out,
 // 歌词（LRCLIB 优先，网易云 lrc 兜底）；返回纯文本歌词（含时间轴由调用方选择剥离）
 bool onlineLyrics(const OnlineSong& song, String& out);
 
-// Spotify Bearer Token（NVS "spotify"/"token"）
+// Spotify Bearer Token（从 SD 卡 /.act.data/spotify.txt 读取）
 String spotifyTokenGet();
 void   spotifyTokenSet(const String& token);
 

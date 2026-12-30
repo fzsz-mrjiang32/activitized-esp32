@@ -87,7 +87,7 @@ def launcher(c, icons, page=0):
         ("IC_BATTERY", "电量"), ("IC_WIFI", "网络"), ("IC_SYNC", "对时"),
         ("IC_SETTINGS", "设置"), ("IC_ABOUT", "关于"), ("IC_POWER", "电源"),
         ("IC_GITHUB", "GitHub"), ("IC_MAIL", "邮件"), ("IC_REMOTE", "远程"),
-        ("IC_AI", "AI"),
+        ("IC_AI", "AI"), ("IC_SYNC", "VPN"),
     ]
     GRID_X, GRID_Y, CELL_W, CELL_H = 4, 17, 64, 56
     ICON_CY_OFF, LABEL_BASE = 19, 52
@@ -132,14 +132,19 @@ def github_list(c, icons, items):
         ui_divider(c, y + GH_RH - 2)
 
 
+def ui_tabs(c, names, active):
+    """统一标签栏（与 ui.cpp uiTabs 一致）。"""
+    TAB_Y, TAB_H, TAB_W, TAB_PITCH = 16, 24, 60, 64
+    for i, name in enumerate(names):
+        x = 4 + i * TAB_PITCH
+        F.draw_center(c, x + TAB_W // 2, TAB_Y + 16, name, "small")
+        if i == active:
+            c.rect(x, TAB_Y + TAB_H - 2, TAB_W, 2, 1)
+    c.line_h(0, SCR_W - 1, TAB_Y + TAB_H, 1)
+
+
 def music_tabs(c, sel=2):
-    TAB_Y, TAB_H = 16, 22
-    for i, name in enumerate(["本地", "歌单", "在线"]):
-        x = 4 + i * 64
-        if i == sel:
-            c.rect(x, TAB_Y + TAB_H - 2, 60, 2, 1)
-        F.draw_center(c, x + 30, TAB_Y + 16, name, "small")
-    c.line_h(0, SCR_W - 1, 40, 1)
+    ui_tabs(c, ["本地", "歌单", "在线"], sel)
 
 
 def music_online(c):
@@ -176,13 +181,7 @@ def music_online(c):
 
 
 def remote_cfg(c):
-    modes = ["SSH", "ADB", "NC"]
-    for i, name in enumerate(modes):
-        x = 6 + i * 64
-        if i == 0:
-            c.rect(x, 35, 58, 2, 1)
-        F.draw_center(c, x + 29, 30, name, "small")
-    c.line_h(0, SCR_W - 1, 40, 1)
+    ui_tabs(c, ["SSH", "ADB", "NC"], 0)
     # 5 个字段（44..166）
     CFG_X, CFG_W, CFG_H, CFG_GAP, CFG_Y0 = 5, 190, 22, 3, 44
     labels = ["主机: 192.168.1.10", "端口: 22", "用户: root",
@@ -201,6 +200,51 @@ def remote_cfg(c):
     ui_outlined(c, bx, by, bw, bh)
     c.rect(bx + 2, by + 5, 3, bh - 10, 1)
     F.draw_center(c, bx + bw // 2, by + (bh + 15) // 2 - 2, "连接", "body")
+
+
+def remote_adb_list(c, devs):
+    """ADB 设备列表：首项配对/连接 + 设备记录 + 底部提示。"""
+    ui_tabs(c, ["SSH", "ADB", "NC"], 1)
+    x, w, y0, rh = 5, 190, 44, 24
+    ui_outlined(c, x, y0, w, rh - 1)
+    c.rect(x + 2, y0 + 5, 3, rh - 11, 1)
+    F.draw_text(c, x + 9, y0 + 15, "配对 / 连接设备", "small")
+    for k in range(5):
+        c.set(x + w - 18 + k, y0 + rh // 2 - 4 + k, 1)
+        c.set(x + w - 18 + k, y0 + rh // 2 + 4 - k, 1)
+    for i, d in enumerate(devs):
+        y = y0 + (i + 1) * rh
+        c.line_h(x, x + w - 1, y + rh - 2, 1)
+        F.draw_text(c, x + 7, y + 15, F.ellipsize(c, d, w - 25, "small"), "small")
+    F.draw_right(c, 196, 197, "长按记录可删", "small")
+
+
+def remote_adb_actions(c, host):
+    """ADB 操作列表。"""
+    ui_tabs(c, ["SSH", "ADB", "NC"], 1)
+    F.draw_text(c, 6, 54, F.ellipsize(c, host, 186, "small"), "small")
+    labels = ["adb shell", "adb fastboot", "adb reboot", "adb push", "删除设备记录"]
+    x, w, y0, rh = 5, 190, 68, 24
+    for i, label in enumerate(labels):
+        y = y0 + i * rh
+        c.line_h(x, x + w - 1, y + rh - 2, 1)
+        if i == 0:
+            c.rect(x, y + 3, 3, rh - 7, 1)
+        F.draw_text(c, x + 7, y + 15, label, "small")
+
+
+def vpn_list(c, nodes):
+    """VPN 节点列表：全局代理开关 + 节点。"""
+    x, w, y0, rh = 5, 190, 44, 24
+    ui_outlined(c, x, y0, w, rh - 1)
+    c.rect(x + 2, y0 + 5, 3, rh - 11, 1)
+    F.draw_text(c, x + 9, y0 + 15, "全局代理: 开（点击关闭）", "body")
+    for i, name in enumerate(nodes):
+        y = y0 + (i + 1) * rh
+        c.line_h(x, x + w - 1, y + rh - 2, 1)
+        label = ("* " if i == 0 else "  ") + name
+        F.draw_text(c, x + 7, y + 15, F.ellipsize(c, label, w - 25, "small"), "small")
+    F.draw_center(c, 100, 190, "代理端口 1080", "small")
 
 
 def render_all():
@@ -244,7 +288,26 @@ def render_all():
     remote_cfg(c)
     status_bar(c, icons, "远程")
     c.save_png(os.path.join(OUT, "ui_remote.png"), 3)
-    print("wrote ui_launcher / ui_statusbar / ui_github / ui_music_online / ui_remote")
+
+    # 6. ADB 设备列表（首项配对/连接 + 设备记录）
+    c = Canvas(); c.fill(0)
+    remote_adb_list(c, ["192.168.1.23:5555", "192.168.1.88:42123"])
+    status_bar(c, icons, "远程")
+    c.save_png(os.path.join(OUT, "ui_adb_list.png"), 3)
+
+    # 7. ADB 操作列表
+    c = Canvas(); c.fill(0)
+    remote_adb_actions(c, "192.168.1.23:5555")
+    status_bar(c, icons, "远程")
+    c.save_png(os.path.join(OUT, "ui_adb_actions.png"), 3)
+
+    # 8. VPN 节点列表
+    c = Canvas(); c.fill(0)
+    vpn_list(c, ["US-01 (vless 443:ws)", "JP-Tokyo", "HK-01"])
+    status_bar(c, icons, "VPN")
+    c.save_png(os.path.join(OUT, "ui_vpn_list.png"), 3)
+    print("wrote ui_launcher / ui_statusbar / ui_github / ui_music_online / "
+          "ui_remote / ui_adb_list / ui_adb_actions / ui_vpn_list")
 
 
 if __name__ == "__main__":

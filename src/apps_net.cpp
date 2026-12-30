@@ -8,6 +8,8 @@
 #include "httpcache.h"
 #include "screensaver.h"
 #include "icons.h"
+#include "ota.h"
+#include "module.h"
 #include <time.h>
 #include <stdio.h>
 
@@ -401,11 +403,11 @@ const App syncApp = {
 // 声明式组件数组 + ComponentPanel 统一渲染/焦点分发。
 // 列表风格：项目之间仅 1px 横线分隔，滚动条贴右边缘，无底部提示。
 // Token / API 凭证一律从 SD 卡 /.act.data 读取，设置里不再提供手填入口
-static const int kSetCount = 13;
+static const int kSetCount = 14;
 static const char* kSetItems[kSetCount] = {
   "WiFi 设置", "时间同步", "SSH 密钥", "清除 PIN", "触摸校准",
   "SD 卡状态", "格式化 SD 卡", "清除网络缓存", "更新图标包",
-  "定时关机", "深度睡眠", "关于", "关机"
+  "定时关机", "深度睡眠", "关于", "关机", "SD 卡升级固件"
 };
 static const int ST_Y0 = 16, ST_RH = 20, ST_H = 20, ST_W = 186, ST_X = 2, ST_VIS = 9;
 COMPONENT_ASSERT_TOUCHABLE(ST_W, ST_H);
@@ -491,6 +493,10 @@ static void setDraw(void* p, Canvas& c) {
   if (s->msg.length()) {
     String m = txtEllipsize(c, s->msg, 192, TF_SMALL);
     txtCenter(c, SCR_W / 2, 198, m.c_str(), TF_SMALL);
+  } else {
+    char info[64];
+    snprintf(info, sizeof(info), "%s · 模块%d", otaCurrentPartition().c_str(), modulesCount());
+    txtCenter(c, SCR_W / 2, 198, txtEllipsize(c, String(info), 192, TF_SMALL).c_str(), TF_SMALL);
   }
 }
 
@@ -501,13 +507,11 @@ static void setActivate(SetState* s, int idx) {
   setEnsureVisible(s);
   s->confirm = -1;
   switch (idx) {
-    case 0:  s->msg = ""; mgr.push(&wifiApp); break;
-    case 1:  s->msg = ""; mgr.push(&syncApp); break;
+    case 0:  s->msg = ""; mgr.startActivity(Intent(IA_OPEN, "wifi")); break;
+    case 1:  s->msg = ""; mgr.startActivity(Intent(IA_OPEN, "sync")); break;
     case 2:
       s->msg = "";
-      g_selectSshKeyMode = true;
-      g_sshKeyResultValid = false;
-      mgr.push(&filesApp);
+      mgr.startActivity(Intent(IA_PICK_KEY, "files"), IR_PICK_KEY);
       break;
     case 3:
       authPinClear();
@@ -515,7 +519,7 @@ static void setActivate(SetState* s, int idx) {
       break;
     case 4:
       s->msg = "";
-      mgr.push(&touchCalApp);
+      mgr.startActivity(Intent(IA_OPEN, "touchcal"));
       break;
     case 5: {
       bool r = sdReady() ? true : sdRemount();
@@ -550,7 +554,7 @@ static void setActivate(SetState* s, int idx) {
       break;
     case 9:
       s->msg = "";
-      mgr.push(&powerApp);
+      mgr.startActivity(Intent(IA_OPEN, "power"));
       break;
     case 10:
       if (prevConfirm != 10) {
@@ -563,7 +567,7 @@ static void setActivate(SetState* s, int idx) {
       break;
     case 11:
       s->msg = "";
-      mgr.push(&aboutApp);
+      mgr.startActivity(Intent(IA_OPEN, "about"));
       break;
     case 12:
       if (prevConfirm != 12) {
@@ -574,7 +578,17 @@ static void setActivate(SetState* s, int idx) {
         s->msg = "正在关机...";
       }
       break;
-  }
+    case 13:
+      if (otaHasPendingUpdate()) {
+        if (prevConfirm != 13) { s->confirm = 13; s->msg = "再按一次重启生效"; }
+        else otaRebootToUpdated();
+      } else {
+        String err;
+        if (otaStart(err)) { s->confirm = 13; s->msg = "升级中 0%"; }
+        else s->msg = err;
+      }
+      break;
+    }
   setSync(s);
 }
 
@@ -609,10 +623,33 @@ static bool setEvent(void* p, const Event& e) {
     setSync(s);
     return r;
   }
+  if (e.type == Event::TICK) {
+    if (!otaRunning()) return false;
+    String err;
+    if (otaPoll(err)) {
+      s->msg = err.length() ? err : "升级完成，请重启生效";
+      s->confirm = -1;
+      setSync(s);
+    } else {
+      s->msg = "升级中 " + String(otaProgressPct()) + "%";
+    }
+    return true;
+  }
   return false;
+}
+
+static void setOnResult(void* p, const IntentResult& r) {
+  SetState* s = (SetState*)p;
+  if (r.requestCode == IR_PICK_KEY && r.ok) {
+    // 设置页选定的默认 SSH 私钥写入统一数据目录，供远程 Activity 读取
+    if (sdReady()) sdWriteText(actPath("ssh_key.txt"), r.data);
+    s->msg = "已选默认密钥";
+  } else if (r.requestCode == IR_PICK_KEY) {
+    s->msg = "已取消选择";
+  }
 }
 
 const App settingsApp = {
   "settings", setCreate, setDestroy, nullptr, nullptr,
-  setDraw, setEvent, 0
+  setDraw, setEvent, 250, nullptr, setOnResult
 };

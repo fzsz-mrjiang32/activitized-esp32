@@ -25,8 +25,10 @@ extern const App aiApp;
 extern const App aiCfgApp;
 extern const App asrCfgApp;
 extern const App spotifyCfgApp;
+extern const App vpnApp;
 
-// 文件管理作为 SSH 私钥选择 Activity 时的全局通道
-extern bool   g_selectSshKeyMode;
-extern String g_selectedSshKeyPath;
-extern bool   g_sshKeyResultValid;   // 文件管理已给出明确选择结果（含"不使用密钥"/取消）
+// VPN 本地代理轮询（由主循环非阻塞调用）
+void vpnProxyPoll();
+
+// 跨 Activity 通信全部通过 intent.h 的 Intent / IntentResult 与 mgr.startActivity/finish，
+// 本文件不再声明任何跨 App 全局状态通道。

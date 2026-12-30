@@ -29,11 +29,20 @@ struct CBox {
   }
 };
 
+// 统一 layout 判定：过小 / 越界 / 重叠，均由此处拒绝，页面不得自行绕过。
+constexpr bool uiValidBox(const CBox& b) {
+  return touchableSize(b.w, b.h) && b.x >= 0 && b.y >= 0 &&
+         b.x + b.w <= SCR_W && b.y + b.h <= SCR_H;
+}
+constexpr bool boxesOverlap(const CBox& a, const CBox& b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w &&
+         a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
 class Component {
  public:
   Component(const CBox& b, uint8_t tabOrder = 0) : _box(b), _tabOrder(tabOrder) {
-    _valid = touchableSize(b.w, b.h) && b.x >= 0 && b.y >= 0 &&
-             b.x + b.w <= SCR_W && b.y + b.h <= SCR_H;
+    _valid = uiValidBox(b);
   }
   virtual ~Component() {}
   const CBox& box() const { return _box; }
@@ -70,8 +79,7 @@ class Button : public Component {
   void setLabel(const String& s) { _label = s; }
   void setBox(const CBox& b) {
     _box = b;
-    _valid = touchableSize(b.w, b.h) && b.x >= 0 && b.y >= 0 &&
-             b.x + b.w <= SCR_W && b.y + b.h <= SCR_H;
+    _valid = uiValidBox(b);
   }
   void setCallback(CompAction cb) { _cb = std::move(cb); }
   void setStyle(Style st) { _style = st; }
@@ -124,11 +132,24 @@ class ComponentPanel {
  public:
   static const int kMax = 16;
 
+  // allowOverlap 仅用于确实需要叠放的特殊容器；默认拒绝任何重叠与过小/越界控件。
+  explicit ComponentPanel(bool allowOverlap = false) : _allowOverlap(allowOverlap) {}
+
   void clear() { _n = 0; _focus = -1; }
   bool add(Component* c) {
     if (!c) return false;
-    if (!c->valid()) return false;        // 过小控件直接拒掉
+    if (!c->valid()) return false;        // 过小/越界控件直接拒掉
     if (_n >= kMax) return false;
+    if (!_allowOverlap) {
+      for (int i = 0; i < _n; i++) {
+        if (boxesOverlap(c->box(), _items[i]->box())) {
+          Serial.printf("[ui] reject overlap component #%d (box=%d,%d %dx%d)\n",
+                        _n, (int)c->box().x, (int)c->box().y,
+                        (int)c->box().w, (int)c->box().h);
+          return false;
+        }
+      }
+    }
     _items[_n++] = c;
     if (_focus < 0) _focus = 0;
     return true;
@@ -183,4 +204,5 @@ class ComponentPanel {
   Component* _items[kMax] = {nullptr};
   int _n = 0;
   int _focus = -1;
+  bool _allowOverlap;
 };

@@ -30,7 +30,7 @@ static const char* FAV_ONL_PATH  = "/.act.data/music/fav_online.tsv";
 static const char* SEARCH_HIST   = "/.act.data/music/search_hist.txt";
 static const char* PLAY_HIST     = "/.act.data/music/play_hist.txt";
 
-enum MView : uint8_t { MV_LOCAL, MV_PLAYLIST, MV_ONLINE, MV_BROWSE, MV_LYRICS, MV_PLAYER };
+enum MView : uint8_t { MV_LOCAL, MV_PLAYLIST, MV_ONLINE, MV_SEARCH, MV_BROWSE, MV_LYRICS, MV_PLAYER };
 enum OPhase : uint8_t { OP_READY, OP_SEARCHING, OP_ERROR };
 enum PlayMode : uint8_t { PM_LOOP = 0, PM_SINGLE = 1, PM_SHUFFLE = 2, PM_SEQ = 3 };
 enum PlaySrc : uint8_t { PS_LOCAL = 0, PS_PLAYLIST = 1, PS_ONLINE = 2 };
@@ -241,6 +241,7 @@ struct MusicState {
 
   // 在线搜索 / 分页
   uint8_t source = SRC_NETEASE;
+  uint8_t searchKind = SK_SONG;   // 搜索类型：单曲 / 专辑 / 歌手
   String keyword;
   int page = 1, totalResults = 0;
   OnlineSong songs[MAX_ONLINE];
@@ -283,8 +284,6 @@ struct MusicState {
 
 static const int TAB_Y = 16, TAB_H = 22;
 static const int LIST_Y0 = 44, LIST_RH = 34, LIST_ROWS = 4;
-// 在线页：顶部标签栏 16..40，音源/搜索 44..66，分页/历史 68..88，列表 90..174
-static const int ONL_Y0 = 90, ONL_RH = 30, ONL_ROWS = 3;
 
 static void refreshFavCache(MusicState* s) {
   s->favCount = loadM3uTracks(FAV_PL_PATH, s->favTracks, MAX_PL_TRACKS);
@@ -368,6 +367,20 @@ static void* musicCreate() {
     }
   }
   return s;
+}
+
+// 标准 Intent 入口：IA_PLAY 播放传入的本地 MP3 路径
+static void musicOnIntent(void* p, const Intent& intent) {
+  MusicState* s = (MusicState*)p;
+  if (intent.action != IA_PLAY || intent.data.length() == 0) return;
+  String fp = intent.data;
+  musicPlay(fp.c_str());
+  s->view = MV_PLAYER;
+  s->backView = MV_LOCAL;
+  s->playSrc = PS_LOCAL;
+  for (int i = 0; i < s->n; i++) {
+    if (s->tracks[i] == fp) { s->curIdx = i; break; }
+  }
 }
 
 static void musicDestroy(void* p) {
@@ -632,15 +645,7 @@ static void drawScrollText(Canvas& c, const String& text, int16_t x, int16_t bas
 static void drawTabs(Canvas& c, MView view, bool downloading) {
   const char* names[3] = {"本地", "歌单", "在线"};
   int sel = (view == MV_LOCAL) ? 0 : (view == MV_PLAYLIST ? 1 : 2);
-  for (int i = 0; i < 3; i++) {
-    int x = 4 + i * 64;
-    if (i == sel) {
-      c.fillRect(x, TAB_Y + TAB_H - 2, 60, 2, 1);
-      txtCenter(c, x + 30, TAB_Y + 16, names[i], TF_SMALL);
-    } else {
-      txtCenter(c, x + 30, TAB_Y + 16, names[i], TF_SMALL);
-    }
-  }
+  uiTabs(c, names, 3, sel);
   if (downloading) {
     MusicDlInfo dl;
     musicGetDownloadInfo(dl);
@@ -650,7 +655,6 @@ static void drawTabs(Canvas& c, MView view, bool downloading) {
     else snprintf(b, sizeof(b), "↓%luk", (unsigned long)(dl.bytes / 1024));
     txtRight(c, 196, TAB_Y + 16, b, TF_SMALL);
   }
-  c.drawLine(0, 40, SCR_W - 1, 40, 1);
 }
 
 static void drawSongRow(Canvas& c, int16_t y, int16_t h, const String& title,
@@ -732,9 +736,15 @@ static void drawPlaylist(Canvas& c, MusicState* s) {
   uiScrollBar(c, LIST_Y0, LIST_ROWS * LIST_RH, total, LIST_ROWS, s->firstPlTrack);
 }
 
+static const char* searchKindName(uint8_t kind) {
+  if (kind == SK_ALBUM) return "专辑";
+  if (kind == SK_ARTIST) return "歌手";
+  return "单曲";
+}
+
+// 在线首页：只放音源与搜索入口，结果在独立 MV_SEARCH 页展示
 static void drawOnline(Canvas& c, MusicState* s) {
   // 顶部标签栏（drawTabs）占 16..40，此处从 44 开始，绝不与之重叠
-  // 第一行：音源 + 搜索框
   String src = String(sourceName(s->source)) + ">";
   uiOutlined(c, 4, 44, 64, 22);
   txtCenter(c, 36, 60, src.c_str(), TF_SMALL);
@@ -742,45 +752,73 @@ static void drawOnline(Canvas& c, MusicState* s) {
   String kw = s->keyword.length() ? ("搜: " + s->keyword) : String("搜索歌曲");
   txtDraw(c, 78, 60, txtEllipsize(c, kw, 112, TF_SMALL).c_str(), TF_SMALL);
 
-  // 第二行：分页 + 历史
+  // 搜索类型 + 历史
+  const char* kinds[4] = {"单曲", "专辑", "歌手", "历史"};
+  for (int i = 0; i < 4; i++) {
+    uiOutlined(c, ROW4_X[i], 68, ROW4_W, 20, i == (int)s->searchKind);
+    txtCenter(c, ROW4_X[i] + 22, 83, kinds[i], TF_SMALL);
+  }
+  txtCenter(c, SCR_W / 2, 120, "选择类型并输入关键词", TF_BODY);
+  if (s->searchHistCount > 0) {
+    String recent = String("最近: ") + txtEllipsize(c, s->searchHist[0], 140, TF_SMALL);
+    txtCenter(c, SCR_W / 2, 146, recent.c_str(), TF_SMALL);
+  }
+}
+
+// 独立搜索结果页：顶部仅保留分页与类别切换，列表占满剩余空间
+static const int SEARCH_Y0 = 64, SEARCH_RH = 44, SEARCH_ROWS = 3;
+
+static void drawSearch(Canvas& c, MusicState* s) {
+  // 第一行：返回 + 关键词（点击可重新搜索）
+  txtDraw(c, 4, 32, "<", TF_BODY);
+  c.drawLine(0, 38, SCR_W - 1, 38, 1);
+  String kw = s->keyword.length() ? s->keyword : String("搜索");
+  txtDraw(c, 48, 32, txtEllipsize(c, kw, 148, TF_SMALL).c_str(), TF_SMALL);
+
+  // 第二行：上一页 / 页码 / 下一页 / 搜索类别
   int pages = s->totalResults > 0 ? ((s->totalResults + PAGE_SIZE - 1) / PAGE_SIZE) : 1;
   if (pages < 1) pages = 1;
-  for (int i = 0; i < 4; i++) uiOutlined(c, ROW4_X[i], 68, ROW4_W, 20, i == 1);
-  txtCenter(c, ROW4_X[0] + 22, 83, "<", TF_BODY);
+  for (int i = 0; i < 4; i++) uiOutlined(c, ROW4_X[i], 40, ROW4_W, 22);
+  txtCenter(c, ROW4_X[0] + 22, 56, "<", TF_BODY);
   char pg[16];
   snprintf(pg, sizeof(pg), "%d/%d", s->page, pages);
-  txtCenter(c, ROW4_X[1] + 22, 83, pg, TF_SMALL);
-  txtCenter(c, ROW4_X[2] + 22, 83, ">", TF_BODY);
-  txtCenter(c, ROW4_X[3] + 22, 83, "历史", TF_SMALL);
+  txtCenter(c, ROW4_X[1] + 22, 56, pg, TF_SMALL);
+  txtCenter(c, ROW4_X[2] + 22, 56, ">", TF_BODY);
+  txtCenter(c, ROW4_X[3] + 22, 56, searchKindName(s->searchKind), TF_SMALL);
 
   if (s->ophase == OP_SEARCHING) {
-    txtCenter(c, SCR_W / 2, 110, "搜索中...", TF_BODY);
+    txtCenter(c, SCR_W / 2, 130, "搜索中...", TF_BODY);
     return;
   }
   if (s->ophase == OP_ERROR) {
-    txtCenter(c, SCR_W / 2, 104, "搜索失败", TF_BODY);
-    txtCenter(c, SCR_W / 2, 128, txtEllipsize(c, s->oerr, 184, TF_SMALL).c_str(), TF_SMALL);
+    txtCenter(c, SCR_W / 2, 120, "搜索失败", TF_BODY);
+    txtCenter(c, SCR_W / 2, 146, txtEllipsize(c, s->oerr, 184, TF_SMALL).c_str(), TF_SMALL);
     return;
   }
   if (s->sn <= 0) {
-    txtCenter(c, SCR_W / 2, 110, s->keyword.length() ? "无结果" : "输入关键词搜索", TF_BODY);
+    txtCenter(c, SCR_W / 2, 130, "无结果", TF_BODY);
+    if (s->oerr.length())
+      txtCenter(c, SCR_W / 2, 154, txtEllipsize(c, s->oerr, 184, TF_SMALL).c_str(), TF_SMALL);
     return;
   }
-  MusicInfo info;
-  musicGetInfo(info);
-  for (int i = 0; i < ONL_ROWS; i++) {
+  for (int i = 0; i < SEARCH_ROWS; i++) {
     int idx = s->firstO + i;
     if (idx >= s->sn) break;
-    int y = ONL_Y0 + i * ONL_RH;
+    int y = SEARCH_Y0 + i * SEARCH_RH;
     const OnlineSong& sg = s->songs[idx];
-    bool cur = (info.state != MUSIC_IDLE && info.stream &&
-                s->hasCurSong && s->curSong.name == sg.name && s->curSong.artist == sg.artist);
-    String sub = sg.artist;
-    if (sg.album.length()) sub += " · " + sg.album;
-    if (sg.durationMs > 0) sub += "  " + fmtTime(sg.durationMs / 1000);
-    drawSongRow(c, y, ONL_RH, sg.name, txtEllipsize(c, sub, 174, TF_SMALL), cur, s->marqueeTick);
+    txtDraw(c, 8, y + 17, txtEllipsize(c, sg.name, 184, TF_SMALL).c_str(), TF_SMALL);
+    String sub;
+    if (s->searchKind == SK_ALBUM) sub = String("专辑") + (sg.artist.length() ? " · " + sg.artist : "");
+    else if (s->searchKind == SK_ARTIST) sub = "歌手";
+    else {
+      sub = sg.artist;
+      if (sg.album.length()) sub += " · " + sg.album;
+      if (sg.durationMs > 0) sub += " " + fmtTime(sg.durationMs / 1000);
+    }
+    txtDraw(c, 8, y + 33, txtEllipsize(c, sub, 184, TF_SMALL).c_str(), TF_SMALL);
+    uiDivider(c, y + SEARCH_RH - 2);
   }
-  uiScrollBar(c, ONL_Y0, ONL_ROWS * ONL_RH, s->sn, ONL_ROWS, s->firstO);
+  uiScrollBar(c, SEARCH_Y0, SEARCH_ROWS * SEARCH_RH, s->sn, SEARCH_ROWS, s->firstO);
 }
 
 static void drawBrowse(Canvas& c, MusicState* s) {
@@ -886,7 +924,11 @@ static void musicDraw(void* p, Canvas& c) {
   if (s->view == MV_PLAYER) { drawPlayer(c, s); return; }
   if (s->view == MV_BROWSE) { drawBrowse(c, s); return; }
   if (s->view == MV_LYRICS) { drawLyrics(c, s); return; }
-  drawTabs(c, s->view, dl.state == DL_RUNNING);
+  if (s->view == MV_SEARCH) { drawSearch(c, s); return; }
+  // 歌单详情页自带返回栏，不能再叠画标签栏（否则返回按钮与"本地/歌单/在线"重叠）
+  if (!(s->view == MV_PLAYLIST && s->openPl >= 0)) {
+    drawTabs(c, s->view, dl.state == DL_RUNNING);
+  }
   if (s->view == MV_LOCAL) drawLocal(c, s);
   else if (s->view == MV_PLAYLIST) drawPlaylist(c, s);
   else drawOnline(c, s);
@@ -902,6 +944,8 @@ static void doSearch(MusicState* s) {
   s->searchHistCount = loadLines(SEARCH_HIST, s->searchHist, MAX_HIST);
   s->page = 1;
   s->firstO = 0;
+  s->oerr = "";
+  s->view = MV_SEARCH;     // 独立结果页，顶部不再堆叠搜索控件
   s->ophase = OP_SEARCHING;
 }
 
@@ -914,6 +958,7 @@ static void doSearchPage(MusicState* s, int page) {
   }
   s->page = page;
   s->firstO = 0;
+  s->oerr = "";
   s->ophase = OP_SEARCHING;
 }
 
@@ -957,7 +1002,7 @@ static void loadBrowse(MusicState* s, bool album) {
                 : onlineArtistTracks(sg.source, id, s->browseSongs, MAX_BROWSE);
   s->browseTitle = album ? sg.album : sg.artist;
   s->firstB = 0;
-  s->browseBack = MV_PLAYER;
+  s->browseBack = (s->view == MV_SEARCH) ? MV_SEARCH : MV_PLAYER;
   s->view = MV_BROWSE;
 }
 
@@ -1030,7 +1075,6 @@ static bool musicEvent(void* p, const Event& e) {
       s->notice = "";
       if (v.length()) {
         s->keyword = v;
-        s->view = MV_ONLINE;
         doSearch(s);
       }
       return true;
@@ -1044,6 +1088,7 @@ static bool musicEvent(void* p, const Event& e) {
     if (s->view == MV_LYRICS) { s->view = s->lyricsBack; return true; }
     if (s->view == MV_BROWSE) { s->view = s->browseBack; return true; }
     if (s->view == MV_PLAYER) { s->view = s->backView; return true; }
+    if (s->view == MV_SEARCH) { s->view = MV_ONLINE; return true; }
     if (s->view == MV_PLAYLIST && s->openPl >= 0) { s->openPl = -1; return true; }
     return false;
   }
@@ -1051,14 +1096,26 @@ static bool musicEvent(void* p, const Event& e) {
   if (e.type == Event::TICK) {
     bool changed = pollDownloadChanged(s);
     if (pollPlaybackTick(s)) changed = true;
-    if (s->view == MV_ONLINE && s->ophase == OP_SEARCHING) {
+    if ((s->view == MV_ONLINE || s->view == MV_SEARCH) && s->ophase == OP_SEARCHING) {
       int total = 0;
-      int got = onlineSearch(s->keyword, s->source, s->page, s->songs, MAX_ONLINE, &total);
+      int got = onlineSearchKind(s->keyword, s->source, s->searchKind, s->page,
+                                 s->songs, MAX_ONLINE, &total);
       s->sn = got;
       s->totalResults = total;
       s->firstO = 0;
-      s->ophase = (got > 0 || total == 0) ? OP_READY : OP_ERROR;
-      if (s->ophase == OP_ERROR) s->oerr = "请检查 API/Token";
+      s->oerr = "";
+      if (got > 0) {
+        s->ophase = OP_READY;
+      } else if (onlineLastFailed()) {
+        s->ophase = OP_ERROR;
+        s->oerr = "连接音源失败";
+      } else if (s->source == SRC_SPOTIFY && !spotifyTokenGet().length()) {
+        s->ophase = OP_READY;
+        s->oerr = "需 /.act.data/spotify.txt";
+      } else {
+        s->ophase = OP_READY;
+        if (total > 0) s->oerr = "本页无结果";
+      }
       changed = true;
     }
     return changed;
@@ -1147,8 +1204,9 @@ static bool musicEvent(void* p, const Event& e) {
     return false;
   }
 
-  // ---- 顶部标签（歌单/浏览详情页自带返回栏）----
-  if (e.type == Event::TAP && e.y >= 14 && e.y <= 40 && s->view != MV_BROWSE) {
+  // ---- 顶部标签（歌单/浏览/搜索详情页自带返回栏，不参与标签命中）----
+  if (e.type == Event::TAP && e.y >= 14 && e.y <= 40 &&
+      s->view != MV_BROWSE && !(s->view == MV_PLAYLIST && s->openPl >= 0)) {
     s->notice = "";
     MView target = (e.x < 66) ? MV_LOCAL : (e.x < 132 ? MV_PLAYLIST : MV_ONLINE);
     if (s->view != target) {
@@ -1159,58 +1217,87 @@ static bool musicEvent(void* p, const Event& e) {
     return false;
   }
 
-  // ---- 在线页 ----
+  // ---- 在线首页 ----
   if (s->view == MV_ONLINE) {
-    // 音源/搜索/分页/历史按钮命中：TAP 与"小幅误判滑动"共用，避免小按钮点不动
     auto onlineButtonHit = [&](int16_t x, int16_t y) -> bool {
       if (y >= 42 && y <= 66) {
         if (x < 70) {
           s->source = (uint8_t)((s->source + 1) % SRC_COUNT);
-          s->sn = 0; s->totalResults = 0; s->page = 1; s->ophase = OP_READY;
-          if (s->source == SRC_SPOTIFY && !spotifyTokenGet().length()) s->notice = "需先在设置填 Spotify Token";
+          s->sn = 0; s->totalResults = 0; s->page = 1; s->oerr = ""; s->ophase = OP_READY;
+          if (s->source == SRC_SPOTIFY && !spotifyTokenGet().length())
+            s->notice = "需 /.act.data/spotify.txt";
           return true;
         }
         openKeyboard(s, false);
         return true;
       }
       if (y >= 68 && y <= 88) {
-        if (x < ROW4_MID[0]) { doSearchPage(s, s->page - 1); return true; }
-        if (x < ROW4_MID[1]) { openKeyboard(s, true); return true; }
-        if (x < ROW4_MID[2]) { doSearchPage(s, s->page + 1); return true; }
-        openKeyboard(s, true);
+        if (x < ROW4_MID[0]) { s->searchKind = SK_SONG; openKeyboard(s, false); return true; }
+        if (x < ROW4_MID[1]) { s->searchKind = SK_ALBUM; openKeyboard(s, false); return true; }
+        if (x < ROW4_MID[2]) { s->searchKind = SK_ARTIST; openKeyboard(s, false); return true; }
+        openKeyboard(s, true);   // 历史
         return true;
       }
       return false;
     };
-    if (e.type == Event::TAP) {
-      if (onlineButtonHit(e.x, e.y)) return true;
-    }
-    int maxFirst = s->sn > ONL_ROWS ? s->sn - ONL_ROWS : 0;
+    if (e.type == Event::TAP && onlineButtonHit(e.x, e.y)) return true;
     if (e.type == Event::SWIPE) {
-      // 起点落在按钮行且位移不大（手指微抖被判成滑动）：仍按按钮点击处理
       if (e.y >= 42 && e.y <= 88 && abs(e.dx) <= 28 && abs(e.dy) <= 28 &&
-          onlineButtonHit(e.x, e.y)) {
-        return true;
-      }
+          onlineButtonHit(e.x, e.y)) return true;
       if (abs(e.dx) > abs(e.dy)) {
         s->source = (uint8_t)((s->source + (e.dx < 0 ? 1 : SRC_COUNT - 1)) % SRC_COUNT);
-        s->sn = 0; s->totalResults = 0; s->page = 1; s->ophase = OP_READY;
+        s->sn = 0; s->totalResults = 0; s->page = 1; s->oerr = ""; s->ophase = OP_READY;
         return true;
       }
-      s->firstO = constrain(s->firstO + (e.dy < 0 ? ONL_ROWS : -ONL_ROWS), 0, maxFirst);
       return true;
     }
-    if (e.type == Event::KEY)  { s->firstO = constrain(s->firstO - ONL_ROWS, 0, maxFirst); return true; }
-    if (e.type == Event::KEY2) { s->firstO = constrain(s->firstO + ONL_ROWS, 0, maxFirst); return true; }
-    if (e.type == Event::TAP && s->ophase == OP_READY && s->sn > 0) {
-      if (e.y < ONL_Y0 || e.y >= ONL_Y0 + ONL_ROWS * ONL_RH) return false;
-      int idx = s->firstO + (e.y - ONL_Y0) / ONL_RH;
-      if (idx >= 0 && idx < s->sn) {
-        s->backView = MV_ONLINE;
-        playOnlineSong(s, s->songs[idx]);
+    return false;
+  }
+
+  // ---- 独立搜索结果页 ----
+  if (s->view == MV_SEARCH) {
+    if (e.type == Event::BACK) { s->view = MV_ONLINE; return true; }
+    if (e.type == Event::TAP) {
+      if (e.y < 38) {
+        if (e.x < 44) { s->view = MV_ONLINE; return true; }
+        openKeyboard(s, false);   // 重新输入关键词
+        return true;
       }
+      if (e.y >= 40 && e.y <= 62) {
+        if (e.x < ROW4_MID[0]) { doSearchPage(s, s->page - 1); return true; }
+        if (e.x < ROW4_MID[1]) { s->page = 1; doSearchPage(s, 1); return true; }
+        if (e.x < ROW4_MID[2]) { doSearchPage(s, s->page + 1); return true; }
+        // 切换搜索类别（单曲/专辑/歌手）并重新检索
+        s->searchKind = (uint8_t)((s->searchKind + 1) % 3);
+        doSearchPage(s, 1);
+        return true;
+      }
+      if (s->ophase == OP_READY && s->sn > 0 &&
+          e.y >= SEARCH_Y0 && e.y < SEARCH_Y0 + SEARCH_ROWS * SEARCH_RH) {
+        int idx = s->firstO + (e.y - SEARCH_Y0) / SEARCH_RH;
+        if (idx >= 0 && idx < s->sn) {
+          OnlineSong pick = s->songs[idx];
+          if (s->searchKind == SK_SONG) {
+            s->backView = MV_SEARCH;
+            playOnlineSong(s, pick);
+          } else {
+            s->curSong = pick;
+            s->hasCurSong = true;
+            loadBrowse(s, s->searchKind == SK_ALBUM);
+          }
+        }
+        return true;
+      }
+      return false;
+    }
+    if (e.type == Event::SWIPE) {
+      if (abs(e.dx) > abs(e.dy)) { doSearchPage(s, s->page + (e.dx < 0 ? 1 : -1)); return true; }
+      int maxFirst = s->sn > SEARCH_ROWS ? s->sn - SEARCH_ROWS : 0;
+      s->firstO = constrain(s->firstO + (e.dy < 0 ? SEARCH_ROWS : -SEARCH_ROWS), 0, maxFirst);
       return true;
     }
+    if (e.type == Event::KEY)  { doSearchPage(s, s->page - 1); return true; }
+    if (e.type == Event::KEY2) { doSearchPage(s, s->page + 1); return true; }
     return false;
   }
 
@@ -1261,7 +1348,7 @@ static bool musicEvent(void* p, const Event& e) {
 
 const App musicApp = {
   "music", musicCreate, musicDestroy, nullptr, nullptr,
-  musicDraw, musicEvent, 250
+  musicDraw, musicEvent, 250, musicOnIntent, nullptr
 };
 
 // ======================== Spotify Bearer Token 设置 ========================
@@ -1287,10 +1374,10 @@ static bool spEvent(void* p, const Event& e) {
     String v = String(s->kb.text());
     v.trim();
     spotifyTokenSet(v);
-    mgr.pop();
+    mgr.finish(IntentResult(0, true, v));
     return true;
   }
-  if (r < 0) { mgr.pop(); return true; }
+  if (r < 0) { mgr.finish(IntentResult(0, false)); return true; }
   return r != 0;
 }
 const App spotifyCfgApp = {

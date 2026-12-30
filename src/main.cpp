@@ -8,6 +8,8 @@
 #include "rtc.h"
 #include "app.h"
 #include "apps.h"
+#include "registry.h"
+#include "module.h"
 #include "ui.h"
 #include "power.h"
 #include "net.h"
@@ -144,7 +146,10 @@ void setup() {
   musicInit();
   screensaverReload();
 
-  mgr.push(&launcherApp);
+  // 注册全部内置 Activity，并扫描 SD 上的外部模块清单
+  AppRegistry::init();
+  modulesScan();
+  mgr.startActivity(Intent(IA_OPEN, "launcher"));
   mgr.draw(canvas);
   uiStatusBar(canvas);
   Serial.println("first flush...");
@@ -171,6 +176,7 @@ void loop() {
     netLoop();
     // 注意：绝不在主循环里做同步 HTTPS（如 iconsRefresh），否则每 30s 会阻塞
     // 数秒造成"不定期卡顿"。网络图标包仅在设置页由用户手动点"更新图标包"时拉取。
+    vpnProxyPoll();   // VPN 本地代理非阻塞转发（单次 <=10ms）
   }
 
   uint32_t nowMs = millis();
@@ -198,6 +204,9 @@ void loop() {
       if (te.type == TouchEvent::TAP) {
         e.type = Event::TAP;
         e.x = te.x; e.y = te.y;
+      } else if (te.type == TouchEvent::LONG) {
+        e.type = Event::LONG_TAP;
+        e.x = te.x; e.y = te.y;
       } else {
         e.type = Event::SWIPE;
         e.x = te.x; e.y = te.y;
@@ -205,7 +214,7 @@ void loop() {
       }
       e.rawX = te.rawX; e.rawY = te.rawY;
       Serial.printf("[touch] %s raw(%d,%d) -> (%d,%d) d(%d,%d)\n",
-                    te.type == TouchEvent::TAP ? "TAP" : "SWIPE",
+                    te.type == TouchEvent::TAP ? "TAP" : (te.type == TouchEvent::LONG ? "LONG" : "SWIPE"),
                     te.rawX, te.rawY, e.x, e.y, e.dx, e.dy);
       emit(e);
     }

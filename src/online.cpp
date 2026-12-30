@@ -231,12 +231,23 @@ static String jsonFirstArtistName(const String& s, int vs, int ve) {
 }
 
 // ------------------------- 统一请求 -------------------------
+static bool s_lastApiFailed = false;
+bool onlineLastFailed() { return s_lastApiFailed; }
+
 static bool apiGet(const String& url, const String& headers, String& out, int* codeOut = nullptr) {
-  if (WiFi.status() != WL_CONNECTED) { if (codeOut) *codeOut = 0; return false; }
+  s_lastApiFailed = false;
+  if (WiFi.status() != WL_CONNECTED) {
+    s_lastApiFailed = true;
+    if (codeOut) *codeOut = 0;
+    return false;
+  }
   int code = 0;
   bool ok = httpGetCached(url, headers, 5UL * 60UL * 1000UL, out, false, &code);
   if (codeOut) *codeOut = code;
-  if (!ok) Serial.printf("[online] GET %s -> %d\n", url.c_str(), code);
+  if (!ok) {
+    s_lastApiFailed = true;
+    Serial.printf("[online] GET %s -> %d\n", url.c_str(), code);
+  }
   return ok;
 }
 
@@ -251,13 +262,26 @@ static int searchNetease(const String& keyword, int page, OnlineSong* out, int m
   String headers = "User-Agent: Mozilla/5.0\nReferer: https://music.163.com/\n";
   String body;
   if (!apiGet(url, headers, body)) return 0;
-  if (totalOut) {
-    int ts, te;
-    if (jsonGet(body, 0, body.length(), "songCount", ts, te))
-      *totalOut = (int)parseNumber(body, ts, te);
+  // 网易云 /api/search/get/web 返回 {"result":{"songs":[...],"songCount":N},"code":200}
+  // 必须在 result 子对象内查找；早先在顶层找 songs 导致永远 0 条（"搜不到东西"）。
+  // 若将来接口返回扁平结构，也保留顶层兜底。
+  int res = 0, ree = body.length();
+  int rs = 0, re = body.length();
+  if (jsonGet(body, 0, body.length(), "result", res, ree)) {
+    if (totalOut) {
+      int ts, te;
+      if (jsonGet(body, res, ree, "songCount", ts, te))
+        *totalOut = (int)parseNumber(body, ts, te);
+    }
+    if (!jsonGet(body, res, ree, "songs", rs, re)) return 0;
+  } else {
+    if (totalOut) {
+      int ts, te;
+      if (jsonGet(body, 0, body.length(), "songCount", ts, te))
+        *totalOut = (int)parseNumber(body, ts, te);
+    }
+    if (!jsonGet(body, 0, body.length(), "songs", rs, re)) return 0;
   }
-  int rs, re;
-  if (!jsonGet(body, 0, body.length(), "songs", rs, re)) return 0;
   int n = 0;
   for (int i = 0; i < max; i++) {
     int os, oe;
@@ -382,6 +406,93 @@ int onlineSearch(const String& keyword, uint8_t source, int page,
   if (source == SRC_DEEZER)  return searchDeezer(keyword, page, out, max, totalOut);
   if (source == SRC_SPOTIFY) return searchSpotify(keyword, page, out, max, totalOut);
   return searchNetease(keyword, page, out, max, totalOut);
+}
+
+// 专辑 / 歌手搜索：结果复用 OnlineSong 结构（name=名称，albumId/artistId=ID），
+// 点按后由 apps_music 调 onlineAlbumTracks / onlineArtistTracks 展开曲目。
+int onlineSearchKind(const String& keyword, uint8_t source, uint8_t kind, int page,
+                     OnlineSong* out, int max, int* totalOut) {
+  if (totalOut) *totalOut = 0;
+  s_lastApiFailed = false;
+  if (!out || max <= 0 || keyword.length() == 0 || page < 1) return 0;
+  if (kind == SK_SONG || kind > SK_ARTIST) {
+    return onlineSearch(keyword, source, page, out, max, totalOut);
+  }
+  bool isAlbum = (kind == SK_ALBUM);
+  int idx = (page - 1) * kPageSize;
+  String url, headers;
+  if (source == SRC_DEEZER) {
+    // Deezer 免鉴权：search/album 与 search/artist
+    url = String("https://api.deezer.com/search/") + (isAlbum ? "album" : "artist") +
+          "?q=" + urlEncode(keyword) + "&index=" + String(idx) +
+          "&limit=" + String(max > 0 ? max : kPageSize);
+  } else if (source == SRC_SPOTIFY) {
+    String token = spotifyTokenGet();
+    if (!token.length()) return 0;
+    url = String("https://api.spotify.com/v1/search?q=") + urlEncode(keyword) +
+          "&type=" + (isAlbum ? "album" : "artist") +
+          "&limit=" + String(max > 0 ? max : kPageSize) + "&offset=" + String(idx);
+    headers = "Authorization: Bearer " + token + "\n";
+  } else {
+    // 网易云：type=10 专辑 / type=100 歌手
+    url = String("https://music.163.com/api/search/get?type=") + (isAlbum ? "10" : "100") +
+          "&offset=" + String(idx) + "&limit=" + String(max > 0 ? max : kPageSize) +
+          "&s=" + urlEncode(keyword);
+    headers = "User-Agent: Mozilla/5.0\nReferer: https://music.163.com/\n";
+  }
+  String body;
+  if (!apiGet(url, headers, body)) return 0;
+
+  int rs = 0, re = body.length();
+  if (source == SRC_DEEZER) {
+    if (!jsonGet(body, 0, body.length(), "data", rs, re)) return 0;
+    if (totalOut) { int ts, te; if (jsonGet(body, 0, body.length(), "total", ts, te)) *totalOut = (int)parseNumber(body, ts, te); }
+  } else if (source == SRC_SPOTIFY) {
+    const char* key = isAlbum ? "albums" : "artists";
+    int ts, te;
+    if (!jsonGet(body, 0, body.length(), key, ts, te)) return 0;
+    if (totalOut) { int tts, tte; if (jsonGet(body, ts, te, "total", tts, tte)) *totalOut = (int)parseNumber(body, tts, tte); }
+    if (!jsonGet(body, ts, te, "items", rs, re)) return 0;
+  } else {
+    int res, ree;
+    if (!jsonGet(body, 0, body.length(), "result", res, ree)) return 0;
+    const char* key = isAlbum ? "albums" : "artists";
+    int ts, te;
+    if (!jsonGet(body, res, ree, key, ts, te)) return 0;
+    if (totalOut) { int tts, tte; if (jsonGet(body, res, ree, isAlbum ? "albumCount" : "artistCount", tts, tte)) *totalOut = (int)parseNumber(body, tts, tte); }
+    rs = ts; re = te;
+  }
+  int n = 0;
+  for (int i = 0; i < max; i++) {
+    int os, oe;
+    if (!jsonArrItem(body, rs, re, i, os, oe)) break;
+    OnlineSong s;
+    s.source = source;
+    int vs, ve;
+    if (isAlbum) {
+      if (jsonGet(body, os, oe, "id", vs, ve)) {
+        if (source == SRC_NETEASE) s.albumId = String((int64_t)parseNumber(body, vs, ve));
+        else s.albumId = jsonStr(body, vs, ve);
+      }
+      if (jsonGet(body, os, oe, "title", vs, ve)) s.name = jsonStr(body, vs, ve);
+      else if (jsonGet(body, os, oe, "name", vs, ve)) s.name = jsonStr(body, vs, ve);
+      if (jsonGet(body, os, oe, "artist", vs, ve)) {
+        int as, ae;
+        if (jsonGet(body, vs, ve, "name", as, ae)) s.artist = jsonStr(body, as, ae);
+        else s.artist = jsonStr(body, vs, ve);
+      }
+      if (s.name.length() && s.albumId.length()) out[n++] = s;
+    } else {
+      if (jsonGet(body, os, oe, "id", vs, ve)) {
+        if (source == SRC_NETEASE) s.artistId = String((int64_t)parseNumber(body, vs, ve));
+        else s.artistId = jsonStr(body, vs, ve);
+      }
+      if (jsonGet(body, os, oe, "name", vs, ve)) s.name = jsonStr(body, vs, ve);
+      s.artist = "歌手";
+      if (s.name.length() && s.artistId.length()) out[n++] = s;
+    }
+  }
+  return n;
 }
 
 // 网易云：先查 player/url API 拿到真实 CDN 直链，避免 302 到版权提示页导致下载失败
