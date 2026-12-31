@@ -1,0 +1,187 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "AP-01",
+      "rule_id": "auth_cancel_clears_key",
+      "kind": "source",
+      "file": "source/AP-01_auth_cancel_clears_key.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-02",
+      "rule_id": "ssh_silent_pass_fallback",
+      "kind": "source",
+      "file": "source/AP-02_ssh_silent_pass_fallback.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-03",
+      "rule_id": "adb_code_silent_truncate",
+      "kind": "source",
+      "file": "source/AP-03_adb_code_silent_truncate.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-04",
+      "rule_id": "cross_app_global",
+      "kind": "source",
+      "file": "source/AP-04_cross_app_global.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-05",
+      "rule_id": "bypass_activity_api",
+      "kind": "source",
+      "file": "source/AP-05_bypass_activity_api.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-06",
+      "rule_id": "double_reloc",
+      "kind": "source",
+      "file": "source/AP-06_double_reloc.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-07",
+      "rule_id": "scan_auto_exec",
+      "kind": "source",
+      "file": "source/AP-07_scan_auto_exec.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-08",
+      "rule_id": "exec_in_psram",
+      "kind": "source",
+      "file": "source/AP-08_exec_in_psram.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-09",
+      "rule_id": "unverified_download_commit",
+      "kind": "source",
+      "file": "source/AP-09_unverified_download_commit.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-10",
+      "rule_id": "part_file_leak",
+      "kind": "source",
+      "file": "source/AP-10_part_file_leak.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-11",
+      "rule_id": "ui_invalid_box",
+      "kind": "source",
+      "file": "source/AP-11_ui_invalid_box.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-12",
+      "rule_id": "nul_overread",
+      "kind": "source",
+      "file": "source/AP-12_nul_overread.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-13",
+      "rule_id": "unaligned_elf_deref",
+      "kind": "source",
+      "file": "source/AP-13_unaligned_elf_deref.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "AP-14",
+      "rule_id": "plaintext_http_url",
+      "kind": "source",
+      "file": "source/AP-14_plaintext_http_url.snippet",
+      "expect": "reject"
+    },
+    {
+      "id": "B-01",
+      "rule_id": "auth_cancel_clears_key",
+      "kind": "behavior",
+      "mutant": "pick_cancel_clear",
+      "expect": "reject"
+    },
+    {
+      "id": "B-02",
+      "rule_id": "ssh_silent_pass_fallback",
+      "kind": "behavior",
+      "mutant": "auth_fallback",
+      "expect": "reject"
+    },
+    {
+      "id": "B-03",
+      "rule_id": "adb_code_silent_truncate",
+      "kind": "behavior",
+      "mutant": "pair_invalid_direct",
+      "expect": "reject"
+    },
+    {
+      "id": "B-09",
+      "rule_id": "unverified_download_commit",
+      "kind": "behavior",
+      "mutant": "commit_no_sha",
+      "expect": "reject"
+    }
+  ],
+  "compile_cases": [
+    {
+      "name": "icon_bytes",
+      "keyword": "icon bytes must be 200",
+      "fail_flags": [
+        "-DACT_ICON_BYTES=201"
+      ],
+      "pass_flags": [
+        "-DACT_ICON_BYTES=200"
+      ],
+      "pure": true
+    },
+    {
+      "name": "meta_max_bytes",
+      "keyword": "meta max bytes range",
+      "fail_flags": [
+        "-DACT_META_MAX_BYTES=99999"
+      ],
+      "pass_flags": [
+        "-DACT_META_MAX_BYTES=2048"
+      ],
+      "pure": true
+    },
+    {
+      "name": "store_pkg_limit",
+      "keyword": "store package byte limit",
+      "fail_flags": [
+        "-DSTORE_MAX_PKG_BYTES=2097152"
+      ],
+      "pass_flags": [
+        "-DSTORE_MAX_PKG_BYTES=524288"
+      ],
+      "pure": true
+    },
+    {
+      "name": "intent_req",
+      "keyword": "IntentRequest values must be unique and appended",
+      "fail_flags": [],
+      "pass_flags": [],
+      "pure": false
+    },
+    {
+      "name": "touch_box",
+      "keyword": "touch component smaller than 40x20 is rejected",
+      "fail_flags": [],
+      "pass_flags": [],
+      "pure": false
+    },
+    {
+      "name": "meta_layout",
+      "keyword": "ActPkgMeta byte layout",
+      "fail_flags": [],
+      "pass_flags": [],
+      "pure": true
+    }
+  ]
+}

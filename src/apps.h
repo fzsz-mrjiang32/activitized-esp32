@@ -26,6 +26,8 @@ extern const App aiCfgApp;
 extern const App asrCfgApp;
 extern const App spotifyCfgApp;
 extern const App vpnApp;
+extern const App elfRunnerApp;
+extern const App appMgrApp;
 
 // VPN 本地代理轮询（由主循环非阻塞调用）
 void vpnProxyPoll();

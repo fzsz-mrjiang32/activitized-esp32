@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "hello_demo",
+  "name": "Hello 演示",
+  "version": "1.0.0",
+  "author": "activitized",
+  "description": "商店打包与内嵌图标示例\n演示参数读取与返回值混合",
+  "entry": "act_module_entry",
+  "abi": 1,
+  "icon": "inline:.act.icon"
+}

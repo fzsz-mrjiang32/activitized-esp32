@@ -1,4 +1,5 @@
 #include "module.h"
+#include "module_elf.h"
 #include "store.h"
 #include "config.h"
 #include <SD_MMC.h>
@@ -77,16 +78,45 @@ void modulesScan() {
   while ((de = readdir(d)) != nullptr && s_modCount < ACT_MODULE_MAX) {
     const char* n = de->d_name;
     size_t l = strlen(n);
-    if (l < 5 || strcasecmp(n + l - 4, ".bin") != 0) continue;
-    String full = dir + "/" + n;
-    ActModuleHeader h;
-    if (!moduleVerify(full.c_str(), &h, nullptr)) continue;
-    ActModuleInfo& info = s_mods[s_modCount++];
-    info.hdr = h;
-    strncpy(info.path, full.c_str(), sizeof(info.path) - 1);
-    info.path[sizeof(info.path) - 1] = 0;
-    Serial.printf("[module] %s v%s kind=%u (verified)\n",
-                  h.name, h.version, (unsigned)h.kind);
+    if (l < 5) continue;
+    bool is_bin = strcasecmp(n + l - 4, ".bin") == 0;
+    bool is_elf = strcasecmp(n + l - 4, ".elf") == 0;
+    if (!is_bin && !is_elf) continue;
+
+    if (is_bin) {
+      String full = dir + "/" + n;
+      ActModuleHeader h;
+      if (!moduleVerify(full.c_str(), &h, nullptr)) continue;
+      ActModuleInfo& info = s_mods[s_modCount++];
+      memset(&info, 0, sizeof(info));
+      info.hdr = h;
+      strncpy(info.path, full.c_str(), sizeof(info.path) - 1);
+      info.path[sizeof(info.path) - 1] = 0;
+      info.format = ACT_MODULE_FORMAT_BIN;
+      info.verified = 1;
+      info.fileSize = h.imageSize;
+      strncpy(info.note, "ACTM 已校验", sizeof(info.note) - 1);
+      info.note[sizeof(info.note) - 1] = 0;
+      Serial.printf("[module] %s v%s kind=%u (verified)\n",
+                    h.name, h.version, (unsigned)h.kind);
+    } else {
+      // .elf 独立路径：只读预检与展示，绝不伪造 ACTM 头或调用执行接口
+      String app_path = String(ACT_MODULE_DIR) + n;
+      ActModuleInfo& info = s_mods[s_modCount++];
+      memset(&info, 0, sizeof(info));
+      strncpy(info.path, app_path.c_str(), sizeof(info.path) - 1);
+      info.path[sizeof(info.path) - 1] = 0;
+      info.format = ACT_MODULE_FORMAT_ELF;
+      uint32_t fsz = 0;
+      String why;
+      bool ok = elfModuleInspectFile(app_path.c_str(), &fsz, why);
+      info.verified = ok ? 1 : 0;
+      info.fileSize = fsz;
+      strncpy(info.note, ok ? "ELF 校验通过" : why.c_str(), sizeof(info.note) - 1);
+      info.note[sizeof(info.note) - 1] = 0;
+      Serial.printf("[module] %s elf size=%lu verified=%u\n",
+                    n, (unsigned long)fsz, (unsigned)info.verified);
+    }
   }
   closedir(d);
 }

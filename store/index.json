@@ -1,0 +1,23 @@
+{
+  "format_version": 1,
+  "packages": [
+    {
+      "id": "hello_demo",
+      "name": "Hello 演示",
+      "version": "1.0.0",
+      "author": "activitized",
+      "description": "商店打包与内嵌图标示例\n演示参数读取与返回值混合",
+      "size": 2844,
+      "sha256": "e70a7375691dda112884b89ddda78c067768a15c787c1c8055e6cb721d6c1171"
+    },
+    {
+      "id": "mix_echo",
+      "name": "Mix 回声",
+      "version": "1.2.0",
+      "author": "activitized",
+      "description": "读取参数首字节与 host_mix 计算示例值",
+      "size": 2780,
+      "sha256": "5c774993ca6af6a9be3789849df1cb77ca41b24cd9923f94e9d556e3405b1ab6"
+    }
+  ]
+}

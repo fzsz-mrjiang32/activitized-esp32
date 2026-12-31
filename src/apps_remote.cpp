@@ -9,6 +9,7 @@
 #include "ssh_key.h"
 #include "ssh_term.h"
 #include "remote_stream.h"
+#include "auth_policy.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #include <stdio.h>
@@ -133,12 +134,22 @@ struct RemoteState {
   AdbService adbSvc = AS_SHELL;
   bool adbOneShot = false;
   String adbNotice;
+
+  // SSH 显式认证方式与认证菜单状态（全部由本实例持有，不跨 Activity 共享）。
+  uint8_t authMethod = SSH_AUTH_PASS;
+  bool authMenuOpen = false;
+  int authMenuSel = 0;
+  bool confirmClearKey = false;
+  bool adbPairReturnToPair = false;
+  String authNotice;
 };
 
 static const int CFG_X = 5, CFG_W = 190, CFG_H = 22, CFG_GAP = 3, CFG_Y0 = 44;
 static const int CFG_BTN_Y = 172, CFG_BTN_H = 26;
 COMPONENT_ASSERT_TOUCHABLE(CFG_W, CFG_H);
 COMPONENT_ASSERT_TOUCHABLE(CFG_W, CFG_BTN_H);
+static_assert(CFG_Y0 + 4 * (CFG_H + CFG_GAP) + CFG_H < CFG_BTN_Y, "5th field above connect button");
+static_assert(!sshAuthMayFallbackToPassword(), "key auth never falls back to password");
 
 static const int ADB_LIST_Y0 = 44, ADB_LIST_RH = 24, ADB_LIST_MAX = 5;
 static const int ADB_ACT_Y0 = 68, ADB_ACT_RH = 24, ADB_ACT_N = 5;
@@ -152,6 +163,22 @@ static void remoteTermFeed(void* ctx, const uint8_t* data, size_t len) {
   ((RemoteState*)ctx)->term.feed(data, len);
 }
 
+static bool rmKeyReady(const RemoteState* s) {
+  return s->key.key.type != SshKey::NONE && s->key.alg.size() > 0 && !s->key.pubBlob.empty();
+}
+
+// 先加载到临时 holder，公钥材料就绪后才交给调用方，坏文件不污染已保存私钥。
+static bool rmLoadKeyHolder(const String& path, KeyHolder& kh) {
+  KeyHolder tmp;
+  if (!sshKeyLoadFile(path, tmp.key)) { tmp.clear(); return false; }
+  if (!sshKeyPublic(tmp.key, tmp.alg, tmp.pubBlob)) { tmp.clear(); return false; }
+  kh.key = tmp.key;
+  kh.alg = tmp.alg;
+  kh.pubBlob = tmp.pubBlob;
+  tmp.clear();
+  return true;
+}
+
 // ------------------------- NVS -------------------------
 static void rmLoad(RemoteState* s) {
   Preferences p;
@@ -162,8 +189,17 @@ static void rmLoad(RemoteState* s) {
   s->pass = p.getString("pass", "");
   s->keyPath = p.getString("key", "");
   s->port = p.getUShort("port", 22);
+  uint8_t rawAuth = p.getUChar("authMethod", 0xFF);
   p.end();
   if (s->port == 0) s->port = 22;
+  s->authMethod = sshAuthMigrateMethod(rawAuth, s->keyPath.length() > 0);
+  if (rawAuth > 1) {
+    Preferences w;
+    if (w.begin("remote", false)) {
+      w.putUChar("authMethod", s->authMethod);
+      w.end();
+    }
+  }
 }
 
 static void rmSave(RemoteState* s) {
@@ -174,6 +210,7 @@ static void rmSave(RemoteState* s) {
   p.putString("user", s->user);
   p.putString("pass", s->pass);
   p.putString("key", s->keyPath);
+  p.putUChar("authMethod", s->authMethod);
   p.putUShort("port", s->port);
   p.end();
 }
@@ -259,7 +296,11 @@ static void adbSyncPairBtns(RemoteState* s) {
   snprintf(pb, sizeof(pb), "%u", (unsigned)s->adbPort);
   s->adbPairFields[0]->setLabel(String("主机: ") + (s->adbHost.length() ? s->adbHost : "192.168.1.x"));
   s->adbPairFields[1]->setLabel(String("端口: ") + pb);
-  s->adbPairFields[2]->setLabel(String("配对码: ") + (s->adbPairCode.length() ? "******" : "无（直连）"));
+  String trimmedCode = s->adbPairCode;
+  trimmedCode.trim();
+  s->adbPairFields[2]->setLabel(trimmedCode.length()
+      ? String("配对码: ") + s->adbPairCode
+      : String("配对码: 无（留空直连）"));
 }
 
 static void adbSyncPushBtns(RemoteState* s) {
@@ -304,10 +345,24 @@ static void rmSyncLabels(RemoteState* s) {
     s->fields[0]->setLabel(String("主机: ") + (s->host.length() ? s->host : String("未设置")));
     s->fields[1]->setLabel(String("端口: ") + pb);
     s->fields[2]->setLabel(String("用户: ") + (s->user.length() ? s->user : String("未设置")));
-    s->fields[3]->setLabel(String("密码: ") + (s->pass.length() ? String("********") : String("未设置")));
-    s->fields[4]->setLabel(String("密钥: ") + (s->keyPath.length()
-                            ? s->keyPath.substring(s->keyPath.lastIndexOf('/') + 1)
-                            : String("无（点此选择 SD 私钥）")));
+    bool passNow = (s->authMethod == SSH_AUTH_PASS);
+    s->fields[3]->setLabel(String("密码: ") +
+        (s->pass.length() ? String("********") : String("未设置")) +
+        (passNow ? String(" [当前]") : String(" [未用]")));
+    bool keyOk = rmKeyReady(s);
+    if (s->authMethod == SSH_AUTH_KEY) {
+      if (keyOk) {
+        String bn = s->keyPath.substring(s->keyPath.lastIndexOf('/') + 1);
+        if (bn.length() > 14) bn = bn.substring(0, 14);
+        s->fields[4]->setLabel(String("密钥: ") + bn + " [当前]");
+      } else {
+        s->fields[4]->setLabel("私钥错误! 点此处理");
+      }
+    } else if (s->authMethod == SSH_AUTH_PASS) {
+      s->fields[4]->setLabel("认证: 密码（点此更改）");
+    } else {
+      s->fields[4]->setLabel("认证配置错误! 点此处理");
+    }
   } else {
     s->fields[0]->setLabel(String("主机: ") + (s->host.length() ? s->host : String("未设置")));
     s->fields[1]->setLabel(String("端口: ") + pb);
@@ -319,8 +374,18 @@ static void rmSyncLabels(RemoteState* s) {
 
 // ------------------------- 连接动作 -------------------------
 static void rmStart(RemoteState* s) {
+  s->adbPairReturnToPair = false;
   if (s->host.length() == 0) { s->err = "请先填写主机地址"; s->phase = PH_ERR; return; }
   if (s->mode == RM_SSH && s->user.length() == 0) { s->err = "请先填写用户名"; s->phase = PH_ERR; return; }
+  if (s->mode == RM_SSH) {
+    AuthInput ai{s->authMethod, s->pass.length() > 0, s->keyPath.length() > 0, rmKeyReady(s)};
+    AuthDecision ad = sshAuthDecide(ai);
+    if (ad.action == REJECT) {
+      s->err = authErrText(ad.errCode);
+      s->phase = PH_ERR;
+      return;
+    }
+  }
   if (!netConnected()) { s->err = "未连接 WiFi"; s->phase = PH_ERR; return; }
   s->err = "";
   s->adbSvc = AS_SHELL;
@@ -340,12 +405,35 @@ static void adbRunAction(RemoteState* s, AdbService svc) {
 }
 
 static void adbPairSubmit(RemoteState* s) {
-  if (!netConnected()) { s->err = "未连接 WiFi"; s->phase = PH_ERR; return; }
-  if (s->adbHost.length() == 0) { s->err = "请先填写主机 IP"; s->phase = PH_ERR; return; }
-  if (s->adbPairCode.length() == 6) {
+  if (s->adbHost.length() == 0) {
+    s->err = "请先填写主机 IP";
+    s->adbPairReturnToPair = true;
+    s->phase = PH_ERR;
+    return;
+  }
+  uint8_t pa = adbPairDecide(s->adbPairCode.c_str());
+  if (pa == ADB_PAIR_INVALID) {
+    // 非法配对码不发起配对也不直连，保留原输入便于用户改正。
+    s->err = "配对码须为 6 位数字，或留空直连";
+    s->adbPairReturnToPair = true;
+    s->phase = PH_ERR;
+    adbSyncPairBtns(s);
+    return;
+  }
+  if (!netConnected()) {
+    s->err = "未连接 WiFi";
+    s->adbPairReturnToPair = true;
+    s->phase = PH_ERR;
+    return;
+  }
+  s->adbPairReturnToPair = false;
+  if (pa == ADB_PAIR_RUN) {
+    char code6[7];
     String perr;
-    if (!adbPairWifi(s->adbHost.c_str(), s->adbPort, s->adbPairCode.c_str(), perr)) {
-      s->err = perr;
+    if (!adbPairExtractCode(s->adbPairCode.c_str(), code6) ||
+        !adbPairWifi(s->adbHost.c_str(), s->adbPort, code6, perr)) {
+      s->err = perr.length() ? perr : String("配对失败");
+      s->adbPairReturnToPair = true;
       s->phase = PH_ERR;
       return;
     }
@@ -353,12 +441,12 @@ static void adbPairSubmit(RemoteState* s) {
     s->adbPort = 5555;
     adbSyncPairBtns(s);
   }
-  // 无配对码（或配对成功后）：直连 shell 验证并保存设备记录
+  // 显式留空直连（或配对成功后）：走直连 shell 验证并保存设备记录。
   adbAddDev(s, s->adbHost, s->adbPort);
   adbRefreshListBtns(s);
   s->adbSvc = AS_SHELL;
   s->adbOneShot = false;
-  s->adbNotice = "";
+  s->adbNotice = pa == ADB_PAIR_RUN ? "配对成功，连接 5555" : "";
   s->phase = PH_CONNECTING;
 }
 
@@ -397,7 +485,7 @@ static void adbPairEdit(RemoteState* s, int f) {
   else if (f == 1) {
     char pb[12]; snprintf(pb, sizeof(pb), "%u", (unsigned)s->adbPort);
     s->kb.open("端口", pb, 5, false);
-  } else s->kb.open("配对码(可空)", s->adbPairCode.c_str(), 6, false);
+  } else s->kb.open("配对码(留空直连)", s->adbPairCode.c_str(), 16, false);
 }
 
 static void adbPushPickFile(RemoteState* s) {
@@ -439,7 +527,9 @@ static void rmActivate(RemoteState* s, int idx) {
     case 4:
       if (s->mode == RM_SSH) {
         s->editField = -1;
-        mgr.startActivity(Intent(IA_PICK_KEY, "files"), IR_PICK_KEY);
+        s->authMenuOpen = true;
+        s->authMenuSel = 0;
+        s->confirmClearKey = false;
       }
       break;
   }
@@ -467,6 +557,72 @@ static void drawTerm(RemoteState* s, Canvas& c) {
 static void drawModeTabs(Canvas& c, RemoteMode mode) {
   const char* modes[3] = {"SSH", "ADB", "NC"};
   uiTabs(c, modes, 3, (int)mode);
+}
+
+static void closeAuthMenu(RemoteState* s) {
+  s->authMenuOpen = false;
+  s->confirmClearKey = false;
+}
+
+static void openKeyPicker(RemoteState* s) {
+  closeAuthMenu(s);
+  s->editField = -1;
+  if (!mgr.startActivity(Intent(IA_PICK_KEY, "files"), IR_PICK_KEY)) {
+    s->authNotice = "无法打开文件选择";
+  }
+}
+
+static void runAuthMenuAction(RemoteState* s, int idx) {
+  if (idx < 0 || idx > 3) return;
+  if (idx == 0) {
+    s->authMethod = SSH_AUTH_PASS;
+    rmSave(s);
+    rmSyncLabels(s);
+    closeAuthMenu(s);
+    s->authNotice = "已切换为密码登录";
+    return;
+  }
+  if (idx == 1) {
+    if (s->keyPath.length() == 0) {
+      openKeyPicker(s);
+      return;
+    }
+    AuthInput ai{SSH_AUTH_KEY, s->pass.length() > 0, s->keyPath.length() > 0, rmKeyReady(s)};
+    AuthDecision ad = sshAuthDecide(ai);
+    if (ad.action == USE_KEY) {
+      s->authMethod = SSH_AUTH_KEY;
+      rmSave(s);
+      rmSyncLabels(s);
+      closeAuthMenu(s);
+      s->authNotice = "已切换为私钥登录";
+    } else {
+      s->authNotice = "私钥不可用，请选择有效私钥";
+    }
+    return;
+  }
+  if (idx == 2) {
+    openKeyPicker(s);
+    return;
+  }
+  if (!s->confirmClearKey) {
+    s->confirmClearKey = true;
+    return;
+  }
+  SshAuthKeyState st;
+  st.authMethod = s->authMethod;
+  st.keyLoaded = rmKeyReady(s);
+  size_t kn = (size_t)s->keyPath.length();
+  if (kn > sizeof(st.keyPath) - 1u) kn = sizeof(st.keyPath) - 1u;
+  memcpy(st.keyPath, s->keyPath.c_str(), kn);
+  st.keyPath[kn] = '\0';
+  sshAuthClearKey(st);
+  s->authMethod = st.authMethod;
+  s->keyPath = st.keyPath;
+  s->key.clear();
+  rmSave(s);
+  rmSyncLabels(s);
+  closeAuthMenu(s);
+  s->authNotice = "已清除私钥，改用密码";
 }
 
 static void rmDraw(void* p, Canvas& c) {
@@ -504,8 +660,8 @@ static void rmDraw(void* p, Canvas& c) {
       uiFooterHint(c, "长按记录可删");
     } else if (s->phase == PH_ADB_PAIR) {
       s->adbPairPanel.draw(c);
-      txtCenter(c, SCR_W / 2, 162, "无配对码直连 5555；", TF_SMALL);
-      txtCenter(c, SCR_W / 2, 178, "有配对码填入配对端口", TF_SMALL);
+      txtCenter(c, SCR_W / 2, 162, "6位数字配对；留空直连5555", TF_SMALL);
+      txtCenter(c, SCR_W / 2, 178, "少于/多于6位将报错不直连", TF_SMALL);
     } else if (s->phase == PH_ADB_ACTIONS) {
       txtDraw(c, 6, 54, txtEllipsize(c, s->adbHost + ":" + String(s->adbPort), 186, TF_SMALL).c_str(), TF_SMALL);
       s->adbActPanel.draw(c);
@@ -526,6 +682,21 @@ static void rmDraw(void* p, Canvas& c) {
   }
 
   s->panel.draw(c);
+  if (s->authMenuOpen) {
+    c.fillRect(0, 38, 200, 162, 0);
+    txtCenter(c, SCR_W / 2, 45, "选择 SSH 登录方式", TF_SMALL);
+    const char* labels[4];
+    labels[0] = "使用密码登录";
+    labels[1] = "使用已选私钥";
+    labels[2] = "选择 SD 私钥";
+    labels[3] = s->confirmClearKey ? "再点一次确认清除" : "清除已选私钥";
+    uiActionList(c, labels, 4, s->authMenuSel, 48, 25);
+    if (s->authNotice.length()) {
+      txtCenter(c, SCR_W / 2, 162,
+                txtEllipsize(c, s->authNotice, 188, TF_SMALL).c_str(), TF_SMALL);
+    }
+    uiFooterHint(c, "BOOT/PWR换项 · 确认执行 · 双击关闭");
+  }
 }
 
 // ------------------------- 事件 -------------------------
@@ -557,10 +728,11 @@ static bool rmEvent(void* p, const Event& e) {
         String v = String(s->kb.text());
         int f = s->editField;
         s->kb.close();
+        String rawPair = v;
         v.trim();
         if (f == 0) s->adbHost = v;
         else if (f == 1) { long p = v.toInt(); if (p >= 1 && p <= 65535) s->adbPort = (uint16_t)p; }
-        else if (f == 2) { s->adbPairCode = v; if (s->adbPairCode.length() < 6) s->adbPairCode = ""; }
+        else if (f == 2) { s->adbPairCode = rawPair; }
         adbSyncPairBtns(s);
       } else if (s->phase == PH_ADB_PUSH && s->editField == 7) {
         s->adbPushRemote = String(s->kb.text());
@@ -574,21 +746,56 @@ static bool rmEvent(void* p, const Event& e) {
     return r != 0;
   }
 
+  if (s->authMenuOpen) {
+    if (e.type == Event::BACK) {
+      if (s->confirmClearKey) s->confirmClearKey = false;
+      else closeAuthMenu(s);
+      return true;
+    }
+    if (e.type == Event::KEY) {
+      s->authMenuSel = (s->authMenuSel + 3) % 4;
+      s->confirmClearKey = false;
+      return true;
+    }
+    if (e.type == Event::KEY2) {
+      s->authMenuSel = (s->authMenuSel + 1) % 4;
+      s->confirmClearKey = false;
+      return true;
+    }
+    if (e.type == Event::CONFIRM) {
+      runAuthMenuAction(s, s->authMenuSel);
+      return true;
+    }
+    if (e.type == Event::TAP && e.y >= 48 && e.y < 48 + 4 * 25) {
+      int hit = (e.y - 48) / 25;
+      s->authMenuSel = hit;
+      runAuthMenuAction(s, hit);
+      return true;
+    }
+    return true;
+  }
+
   if (e.type == Event::TICK) {
     if (s->phase == PH_CONNECTING) {
       uint32_t t0 = millis();
       bool ok = false;
       if (s->mode == RM_SSH) {
-        if (s->keyPath.length() && s->key.key.type != SshKey::NONE) {
+        AuthInput ai{s->authMethod, s->pass.length() > 0, s->keyPath.length() > 0, rmKeyReady(s)};
+        AuthDecision ad = sshAuthDecide(ai);
+        if (ad.action == USE_KEY) {
           ssh::KeyAuth ka{keyPubCb, keySignCb, &s->key};
           ok = s->ssh.connectWithKey(s->host.c_str(), s->port, s->user.c_str(), ka, 12000);
-        } else {
+          if (!ok) s->err = String("私钥认证失败: ") + s->ssh.error().c_str();
+        } else if (ad.action == USE_PASSWORD) {
           ok = s->ssh.connect(s->host.c_str(), s->port, s->user.c_str(), s->pass.c_str(), 12000);
+          if (!ok) s->err = String(s->ssh.error().c_str());
+        } else {
+          ok = false;
+          s->err = authErrText(ad.errCode);
         }
         Serial.printf("[remote] ssh ok=%d %lums err=%s fp=%s\n", (int)ok,
                       (unsigned long)(millis() - t0), s->ssh.error().c_str(),
                       s->ssh.hostKeyFingerprint().c_str());
-        if (!ok) s->err = String(s->ssh.error().c_str());
       } else if (s->mode == RM_ADB) {
         s->stream.setOutput(s, remoteTermFeed);
         ok = s->stream.connectAdb(s->adbHost.c_str(), s->adbPort, s->adbSvc,
@@ -745,7 +952,12 @@ static bool rmEvent(void* p, const Event& e) {
   }
   if (s->phase == PH_ERR) {
     if (e.type == Event::TAP || e.type == Event::BACK || e.type == Event::CONFIRM) {
-      s->phase = s->mode == RM_ADB ? PH_ADB_LIST : PH_CFG;
+      if (s->mode == RM_ADB && s->adbPairReturnToPair) {
+        s->phase = PH_ADB_PAIR;
+      } else {
+        s->phase = s->mode == RM_ADB ? PH_ADB_LIST : PH_CFG;
+      }
+      s->adbPairReturnToPair = false;
       s->err = "";
       return true;
     }
@@ -787,15 +999,41 @@ static bool rmEvent(void* p, const Event& e) {
 static void rmOnResult(void* p, const IntentResult& r) {
   RemoteState* s = (RemoteState*)p;
   if (r.requestCode == IR_PICK_KEY) {
-    s->keyPath = r.ok ? r.data : "";
-    s->key.clear();
-    if (s->keyPath.length() && sshKeyLoadFile(s->keyPath, s->key.key)) {
-      if (!sshKeyPublic(s->key.key, s->key.alg, s->key.pubBlob)) {
-        s->key.clear();
-        s->err = "私钥格式/加密不支持";
-      }
+    SshAuthKeyState shadow;
+    shadow.authMethod = s->authMethod;
+    shadow.keyLoaded = rmKeyReady(s);
+    size_t kn = (size_t)s->keyPath.length();
+    if (kn > sizeof(shadow.keyPath) - 1u) kn = sizeof(shadow.keyPath) - 1u;
+    memcpy(shadow.keyPath, s->keyPath.c_str(), kn);
+    shadow.keyPath[kn] = '\0';
+
+    if (!r.ok || r.data.length() == 0) {
+      SshAuthKeyState probe = shadow;
+      (void)sshKeyPickApply(probe, r.ok, r.data.c_str(), false);
+      s->authNotice = "已取消选择，保留原私钥";
+      rmSyncLabels(s);
+      return;
     }
-    rmSave(s);
+    bool loadedOk = false;
+    KeyHolder tmpHolder;
+    if (r.data.startsWith("/") && !r.data.startsWith("/sdcard/") &&
+        (size_t)r.data.length() < sizeof(shadow.keyPath)) {
+      loadedOk = rmLoadKeyHolder(r.data, tmpHolder);
+    }
+    SshKeyPickStatus ps = sshKeyPickApply(shadow, r.ok, r.data.c_str(), loadedOk);
+    if (ps == SSH_PICK_APPLIED) {
+      s->key.key = tmpHolder.key;
+      s->key.alg = tmpHolder.alg;
+      s->key.pubBlob = tmpHolder.pubBlob;
+      tmpHolder.clear();
+      s->keyPath = shadow.keyPath;
+      s->authMethod = shadow.authMethod;
+      rmSave(s);
+      s->authNotice = "已启用私钥认证";
+    } else {
+      tmpHolder.clear();
+      s->authNotice = "所选私钥加载失败，已保留原设置";
+    }
     rmSyncLabels(s);
   } else if (r.requestCode == IR_PICK_PUSH && r.ok && r.data.length()) {
     s->adbPushLocal = String(SD_MOUNT) + r.data;
@@ -892,9 +1130,19 @@ static void* rmCreate() {
   s->panel.focus(0);
   rmSyncLabels(s);
 
-  if (s->keyPath.length() && sshKeyLoadFile(s->keyPath, s->key.key)) {
-    sshKeyPublic(s->key.key, s->key.alg, s->key.pubBlob);
+  if (s->keyPath.length() > 0) {
+    KeyHolder tmpHolder;
+    if (rmLoadKeyHolder(s->keyPath, tmpHolder)) {
+      s->key.key = tmpHolder.key;
+      s->key.alg = tmpHolder.alg;
+      s->key.pubBlob = tmpHolder.pubBlob;
+      tmpHolder.clear();
+    } else {
+      s->key.clear();
+      s->authNotice = "私钥不可用，点此处理";
+    }
   }
+  rmSyncLabels(s);
   return s;
 }
 

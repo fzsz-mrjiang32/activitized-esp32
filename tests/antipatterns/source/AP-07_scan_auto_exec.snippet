@@ -1,0 +1,5 @@
+void appPkgsScan(ElfLoadedImage* img, const ActModuleApi* api) {
+  // 开屏列表刷新里直接执行入口
+  int32_t rc = 0;
+  elfCallEntry(img, nullptr, api, nullptr, 0, &rc, nullptr);
+}

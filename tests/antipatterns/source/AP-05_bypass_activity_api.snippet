@@ -1,0 +1,4 @@
+void openRunNow(AppPkgEntry* e, ElfModuleRunSummary& summary) {
+  // 跳过 elfrun 确认页直接执行
+  elfModuleRunFile(e->appPath, nullptr, 0, summary);
+}

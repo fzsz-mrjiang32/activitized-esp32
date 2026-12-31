@@ -119,7 +119,9 @@ def test_no_global_coupling():
     apps_h = src("apps.h")
     for sym in ("g_selectSshKeyMode", "g_selectedSshKeyPath", "g_sshKeyResultValid",
                 "g_selectPushFileMode", "g_selectedPushFilePath", "g_pushFileResultValid",
-                "g_fileIntent", "g_fileIntentPath", "FI_PLAY_MP3", "FI_EDIT_TEXT"):
+                "g_fileIntent", "g_fileIntentPath", "FI_PLAY_MP3", "FI_EDIT_TEXT",
+                "g_appmgrStore", "g_appMgrState", "g_elfRunRequest",
+                "g_storeInstall", "g_lastElfSummary", "g_appMgrSelectedPath"):
         assert sym not in apps_h, f"跨 App 全局耦合残留: {sym}"
         for fn in os.listdir(SRC):
             if fn.endswith((".cpp", ".h")):

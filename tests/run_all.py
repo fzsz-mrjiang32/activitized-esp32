@@ -14,6 +14,13 @@ import test_touch_buttons
 import test_music_search
 import test_intent
 import test_vpn_interactive
+import test_elf_loader
+import test_ext_unit
+import test_store_build
+import test_appmgr_intent
+import test_ext_integration
+import test_antipatterns
+import test_readme_style
 
 TESTS = [
     ("GitHub 事件解析", test_github_parse.test_broken_before_fix,
@@ -35,6 +42,17 @@ TESTS = [
      test_static.test_github_fix_present, test_static.test_layout_regressions,
      test_static.test_latest_features, test_static.test_brace_balance,
      test_static.test_cstr_arg_guard, test_static.test_compile_error_guard),
+    ("Xtensa ELF 加载模拟", test_elf_loader.test_elf_loader),
+    # 第 10 组（索引 9）：纯 C++ 单元双跑 + 打包脚本自洽
+    ("外置应用纯逻辑单元与商店构建", test_ext_unit.test_native_unit,
+     test_ext_unit.test_qemu_unit, test_store_build.test_store_build_and_check),
+    # 第 11 组（索引 10）：QEMU/POSIX 集成、Intent 路由、反模式双向与 README 文风
+    ("外置商店集成合规与文档文风", test_ext_integration.test_elf_embed_qemu,
+     test_ext_integration.test_posix_txn_and_store_faults,
+     test_appmgr_intent.test_appmgr_intent_routing,
+     test_appmgr_intent.test_appmgr_source_contracts,
+     test_antipatterns.test_antipatterns_bidirectional,
+     test_readme_style.test_readme_style),
 ]
 
 if __name__ == "__main__":

@@ -1,0 +1,8 @@
+void applyRelocBoth(uint32_t* slots, uint32_t n, uint32_t bias) {
+  for (uint32_t i = 0; i < n; ++i) {
+    int kindA = DT_RELA;
+    int kindB = SHT_RELA;
+    if (kindA == kindB) slots[i] += bias;
+    slots[i] += bias;  // 同一 RELATIVE 加数被加两次，变成 2*bias+*P
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "hello_example",
+  "name": "Hello 裸机示例",
+  "version": "1.0.0",
+  "author": "activitized",
+  "description": "最小 Xtensa ELF 模块示例（默认内嵌元数据与图标）",
+  "entry": "act_module_entry",
+  "abi": 1,
+  "icon": "inline:.act.icon"
+}

@@ -1,0 +1,5 @@
+void saveBodyDirectly(const String& body) {
+  File f = SD_MMC.open("/.act.data/modules/direct.elf", FILE_WRITE);
+  f.print(body);
+  f.close();
+}

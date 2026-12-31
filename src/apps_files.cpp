@@ -11,6 +11,11 @@ static bool isMp3(const String& n) {
   return l.endsWith(".mp3");
 }
 
+static bool isElf(const String& n) {
+  String l = n; l.toLowerCase();
+  return l.endsWith(".elf");
+}
+
 static bool isSshKey(const String& n) {
   String l = n; l.toLowerCase();
   return l.endsWith(".pem") || l.endsWith(".key") || l.endsWith(".id_rsa") ||
@@ -68,6 +73,7 @@ struct FilesState {
   String textTitle;
   String text;
   String notice;
+  String hint;   // 瞬时底部提示（如页面栈满导致打开失败），任意按键/触摸后清除
   ScrollView view;
   bool needWrap = false;
   // 操作列表
@@ -137,6 +143,11 @@ static void filesOnIntent(void* p, const Intent& intent) {
     s_pickFilter = intent.extra;
     filesLoadDir(s, SD_ROOT);
   } else if (intent.action == IA_EDIT && intent.data.length()) {
+    if (isElf(intent.data)) {
+      // 原生 ELF 绝不进文本编辑器，统一交确认运行页
+      if (!mgr.startActivity(Intent(IA_OPEN, "elfrun", intent.data))) s->hint = "无法打开运行页";
+      return;
+    }
     s->pickMode = 0;
     s->textTitle = intent.data.substring(intent.data.lastIndexOf('/') + 1);
     s->text = "";
@@ -147,6 +158,10 @@ static void filesOnIntent(void* p, const Intent& intent) {
     s->mode = FM_EDIT;
     s->kb.open(s->textTitle.c_str(), s->text.c_str(), 120, false);
   } else if (intent.action == IA_VIEW && intent.data.length()) {
+    if (isElf(intent.data)) {
+      if (!mgr.startActivity(Intent(IA_OPEN, "elfrun", intent.data))) s->hint = "无法打开运行页";
+      return;
+    }
     filesOpenText(s, intent.data, intent.data.substring(intent.data.lastIndexOf('/') + 1));
   }
 }
@@ -195,8 +210,9 @@ static void filesOpenActions(FilesState* s, const String& name, bool isDir) {
 }
 
 static void filesSendIntent(FilesState* s, const String& full, const String& name) {
-  (void)s;
-  if (isMp3(name)) {
+  if (isElf(name)) {
+    if (!mgr.startActivity(Intent(IA_OPEN, "elfrun", full))) s->hint = "无法打开运行页";
+  } else if (isMp3(name)) {
     // 标准 Intent：把 MP3 交给音乐 Activity 播放
     mgr.startActivity(Intent(IA_PLAY, "music", full));
   } else {
@@ -239,7 +255,7 @@ static void filesRunAction(FilesState* s, int idx) {
     return;
   }
   if (idx == 0) {
-    if (isMp3(s->actTarget)) filesSendIntent(s, full, s->actTarget);
+    if (isMp3(s->actTarget) || isElf(s->actTarget)) filesSendIntent(s, full, s->actTarget);
     else filesOpenText(s, full, s->actTarget);
   } else if (idx == 1) {
     s->editPath = full;
@@ -265,6 +281,7 @@ static void filesDraw(void* p, Canvas& c) {
     const char* ptrs[6];
     for (int i = 0; i < s->actCount; i++) ptrs[i] = s->actLabels[i].c_str();
     uiActionList(c, ptrs, s->actCount, s->actSel, ACT_Y0, ACT_RH);
+    if (s->hint.length()) uiFooterHint(c, s->hint.c_str());
     return;
   }
   if (s->mode == FM_TEXT) {
@@ -274,7 +291,7 @@ static void filesDraw(void* p, Canvas& c) {
       s->needWrap = false;
     }
     s->view.draw(c, 8, 33, 192, 160, 20, TF_BODY);
-    uiFooterHint(c, "长按操作");
+    uiFooterHint(c, s->hint.length() ? s->hint.c_str() : "长按操作");
     return;
   }
 
@@ -324,7 +341,8 @@ static void filesDraw(void* p, Canvas& c) {
     }
     uiScrollBar(c, FL_Y0 + rowOff * FL_RH, vis * FL_RH, s->n, vis, s->first);
   }
-  if (!fileSelecting(s)) uiFooterHint(c, "长按操作");
+  if (s->hint.length()) uiFooterHint(c, s->hint.c_str());
+  else if (!fileSelecting(s)) uiFooterHint(c, "长按操作");
 }
 
 static bool filesTapList(FilesState* s, int16_t x, int16_t y) {
@@ -357,6 +375,7 @@ static bool filesTapList(FilesState* s, int16_t x, int16_t y) {
 
 static bool filesEvent(void* p, const Event& e) {
   FilesState* s = (FilesState*)p;
+  s->hint = "";  // 任意交互后清除瞬时提示
   if (s->kb.isOpen()) {
     int r = s->kb.handleEvent(e);
     if (r == 2) {

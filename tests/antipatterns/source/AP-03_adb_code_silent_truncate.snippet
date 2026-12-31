@@ -1,0 +1,4 @@
+void onKbText(RemoteLike* s, const char* raw) {
+  s->adbPairCode = raw;
+  if (s->adbPairCode.length() < 6) s->adbPairCode = "";
+}

@@ -79,5 +79,5 @@
 #define SCREENSAVER_DIM_AFTER_SLEEP 0         // 保留
 
 // ---- 网络素材（图标包 / API 端点，均强制 HTTPS）----
-// 图标包由 tools/gen_icons.py 从 Tabler Icons 下载并光栅化生成（42*2000=8400 字节）
+// 图标包由 tools/gen_icons.py 从 Tabler Icons 下载并光栅化生成（42*200=8400 字节）
 #define ICON_PACK_URL "https://raw.githubusercontent.com/fzsz-mrjiang32/activitized-esp32/main/tools/iconpack/icons.bin"

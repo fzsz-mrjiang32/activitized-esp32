@@ -1,0 +1,5 @@
+struct PickRet { bool ok; char data[128]; };
+struct SshUi { char keyPath[128]; };
+void applyPick(SshUi* s, const PickRet& r) {
+  s->keyPath = r.ok ? r.data : "";
+}

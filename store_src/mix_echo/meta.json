@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "mix_echo",
+  "name": "Mix 回声",
+  "version": "1.2.0",
+  "author": "activitized",
+  "description": "读取参数首字节与 host_mix 计算示例值",
+  "entry": "act_module_entry",
+  "abi": 1,
+  "icon": "inline:.act.icon"
+}

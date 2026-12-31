@@ -1,0 +1,3 @@
+void startSsh(SshUi2* s, KeyHolder* key) {
+  if (s->keyPath.length() && s->keyLoaded) connectKey(); else connectPass();
+}

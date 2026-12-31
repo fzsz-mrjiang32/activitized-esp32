@@ -32,7 +32,16 @@ enum IntentRequest : int32_t {
   IR_PICK_KEY   = 1,   // 选择 SSH 私钥
   IR_PICK_PUSH  = 2,   // 选择 ADB 推送源文件
   IR_PICK_FILE  = 3,   // 通用文件选择
+  IR_PICK_ELF   = 4,   // 应用管理器选择本地 .elf 导入
+  IR_RUN_ELF    = 5,   // 应用管理器请求 elfrun 确认运行
 };
+
+static_assert(IR_NONE == 0 && IR_PICK_KEY == 1 && IR_PICK_PUSH == 2 && IR_PICK_FILE == 3,
+              "existing IntentRequest values");
+static_assert(IR_PICK_ELF == 4 && IR_RUN_ELF == 5 &&
+              IR_PICK_ELF > IR_PICK_FILE && IR_RUN_ELF > IR_PICK_ELF,
+              "IntentRequest values must be unique and appended");
+static_assert(IA_PICK_FILE == 5, "IntentAction values unchanged");
 
 // Activity 结果：finish() 弹出当前 Activity 后回传给下一层的 onResult。
 struct IntentResult {

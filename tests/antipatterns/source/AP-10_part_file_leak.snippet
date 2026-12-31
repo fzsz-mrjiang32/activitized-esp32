@@ -1,0 +1,7 @@
+bool fetchPartFile(PkgFs& fs, const char* partPath, bool netOk) {
+  PkgFd fd = fs.openWriteTrunc(partPath);
+  if (!fd) return false;
+  if (!netOk) return false;
+  fs.close(fd);
+  return true;
+}

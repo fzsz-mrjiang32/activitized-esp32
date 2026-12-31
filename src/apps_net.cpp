@@ -403,11 +403,11 @@ const App syncApp = {
 // 声明式组件数组 + ComponentPanel 统一渲染/焦点分发。
 // 列表风格：项目之间仅 1px 横线分隔，滚动条贴右边缘，无底部提示。
 // Token / API 凭证一律从 SD 卡 /.act.data 读取，设置里不再提供手填入口
-static const int kSetCount = 14;
+static const int kSetCount = 15;
 static const char* kSetItems[kSetCount] = {
   "WiFi 设置", "时间同步", "SSH 密钥", "清除 PIN", "触摸校准",
   "SD 卡状态", "格式化 SD 卡", "清除网络缓存", "更新图标包",
-  "定时关机", "深度睡眠", "关于", "关机", "SD 卡升级固件"
+  "定时关机", "深度睡眠", "关于", "关机", "SD 卡升级固件", "应用管理"
 };
 static const int ST_Y0 = 16, ST_RH = 20, ST_H = 20, ST_W = 186, ST_X = 2, ST_VIS = 9;
 COMPONENT_ASSERT_TOUCHABLE(ST_W, ST_H);
@@ -587,6 +587,10 @@ static void setActivate(SetState* s, int idx) {
         if (otaStart(err)) { s->confirm = 13; s->msg = "升级中 0%"; }
         else s->msg = err;
       }
+      break;
+    case 14:
+      s->msg = "";
+      if (!mgr.startActivity(Intent(IA_OPEN, "appmgr"))) s->msg = "无法打开应用管理";
       break;
     }
   setSync(s);

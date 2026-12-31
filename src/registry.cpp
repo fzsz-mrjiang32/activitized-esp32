@@ -77,9 +77,13 @@ void AppRegistry::init() {
   add({"remote",    "远程",     &remoteApp,    IC_REMOTE,    17, true,  false});
   add({"ai",        "AI",       &aiApp,        IC_AI,        18, true,  false});
   add({"vpn",       "VPN",      &vpnApp,       IC_SYNC,      19, true,  false});
+  // 外置应用管理器：内置宿主 Activity，slot 20 排在原 20 个桌面图标之后
+  add({"appmgr",    "应用",     &appMgrApp,    IC_FOLDER,    20, true,  false});
   // 仅通过 Intent 启动的子 Activity
   add({"touchcal",  "触摸校准", &touchCalApp,  IC_SETTINGS,  20, false, false});
   add({"spotify",   "Spotify",  &spotifyCfgApp,IC_MUSIC,     21, false, false});
   add({"aicfg",     "AI 设置",  &aiCfgApp,     IC_AI,        22, false, false});
   add({"asrcfg",    "语音设置", &asrCfgApp,    IC_VOICE,     23, false, false});
+  // 原生 ELF 一次性确认运行页：不进 Launcher，不注册外部模块
+  add({"elfrun",    "原生模块", &elfRunnerApp, IC_BOLT,      24, false, false});
 }
