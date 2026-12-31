@@ -25,6 +25,7 @@ struct WifiState {
   int firstSaved = 0;
   String ssid, pass;
   String notice, notice2;
+  bool usedSaved = false;   // H1：本次连接使用已保存凭据（连接页明示来源）
   SoftKeyboard kb;
 };
 
@@ -88,6 +89,7 @@ static void wifiDrawSaved(WifiState* s, Canvas& c) {
   txtDraw(c, 6, 27, "已保存网络（SD 卡）", TF_SMALL);
   txtRight(c, 194, 27, "返回", TF_SMALL);
   c.drawLine(0, 30, SCR_W - 1, 30, 1);
+  txtRight(c, 194, 43, "连接 = 使用已保存密码直连", TF_SMALL);
   if (total == 0) {
     txtCenter(c, SCR_W / 2, 104, "暂无已保存网络", TF_BODY);
     return;
@@ -124,6 +126,11 @@ static void wifiDraw(void* p, Canvas& c) {
     txtCenter(c, SCR_W / 2, 90, "正在连接...", TF_MID);
     String ss = txtEllipsize(c, s->ssid, 180, TF_BODY);
     txtCenter(c, SCR_W / 2, 120, ss.c_str(), TF_BODY);
+    if (s->usedSaved) {
+      // H1：已保存凭据直连前明确提示来源（可到 已保存网络 删除后重新输入）
+      txtCenter(c, SCR_W / 2, 142, "凭据来源：已保存密码", TF_SMALL);
+      txtCenter(c, SCR_W / 2, 158, "可在 已保存网络 删除后重新输入", TF_SMALL);
+    }
     return;
   }
   if (s->st == WS_RESULT) {
@@ -193,6 +200,7 @@ static bool wifiEvent(void* p, const Event& e) {
       String ssid, pass;
       netSavedAt(idx, ssid, pass);
       if (e.x >= 160) { netSavedRemove(ssid); return true; }
+      s->usedSaved = true;   // H1：已保存网络子页直连 = 使用已保存密码
       return wifiStartConnect(s, ssid, pass);
     }
     return false;
@@ -213,6 +221,7 @@ static bool wifiEvent(void* p, const Event& e) {
       }
       // 密码确认
       s->pass = val;
+      s->usedSaved = false;   // 手动输入密码，不使用已保存凭据
       return wifiStartConnect(s, s->ssid, s->pass);
     }
     if (r < 0) { s->kb.close(); s->st = WS_LIST; return true; }
@@ -298,10 +307,12 @@ static bool wifiEvent(void* p, const Event& e) {
     const NetScanItem& it = s->items[idx];
     String savedP;
     if (netSavedHas(it.ssid, &savedP)) {
+      s->usedSaved = true;   // H1：命中已保存凭据，连接页明示"凭据来源"
       return wifiStartConnect(s, it.ssid, savedP);
     }
     s->ssid = it.ssid;
     s->pass = "";
+    s->usedSaved = false;
     s->st = WS_KEY;
     s->kb.open("密码", "", 40, true);
     return true;
@@ -507,11 +518,18 @@ static void setActivate(SetState* s, int idx) {
   setEnsureVisible(s);
   s->confirm = -1;
   switch (idx) {
-    case 0:  s->msg = ""; mgr.startActivity(Intent(IA_OPEN, "wifi")); break;
-    case 1:  s->msg = ""; mgr.startActivity(Intent(IA_OPEN, "sync")); break;
+    case 0:
+      s->msg = "";
+      if (!mgr.startActivity(Intent(IA_OPEN, "wifi"))) s->msg = "无法打开网络设置";
+      break;
+    case 1:
+      s->msg = "";
+      if (!mgr.startActivity(Intent(IA_OPEN, "sync"))) s->msg = "无法打开时间同步";
+      break;
     case 2:
       s->msg = "";
-      mgr.startActivity(Intent(IA_PICK_KEY, "files"), IR_PICK_KEY);
+      if (!mgr.startActivity(Intent(IA_PICK_KEY, "files"), IR_PICK_KEY))
+        s->msg = "无法打开文件选择";
       break;
     case 3:
       authPinClear();
@@ -519,7 +537,7 @@ static void setActivate(SetState* s, int idx) {
       break;
     case 4:
       s->msg = "";
-      mgr.startActivity(Intent(IA_OPEN, "touchcal"));
+      if (!mgr.startActivity(Intent(IA_OPEN, "touchcal"))) s->msg = "无法打开触摸校准";
       break;
     case 5: {
       bool r = sdReady() ? true : sdRemount();
@@ -554,7 +572,7 @@ static void setActivate(SetState* s, int idx) {
       break;
     case 9:
       s->msg = "";
-      mgr.startActivity(Intent(IA_OPEN, "power"));
+      if (!mgr.startActivity(Intent(IA_OPEN, "power"))) s->msg = "无法打开电源页";
       break;
     case 10:
       if (prevConfirm != 10) {
@@ -567,7 +585,7 @@ static void setActivate(SetState* s, int idx) {
       break;
     case 11:
       s->msg = "";
-      mgr.startActivity(Intent(IA_OPEN, "about"));
+      if (!mgr.startActivity(Intent(IA_OPEN, "about"))) s->msg = "无法打开关于页";
       break;
     case 12:
       if (prevConfirm != 12) {
@@ -645,8 +663,8 @@ static bool setEvent(void* p, const Event& e) {
 static void setOnResult(void* p, const IntentResult& r) {
   SetState* s = (SetState*)p;
   if (r.requestCode == IR_PICK_KEY && r.ok) {
-    // 设置页选定的默认 SSH 私钥写入统一数据目录，供远程 Activity 读取
-    if (sdReady()) sdWriteText(actPath("ssh_key.txt"), r.data);
+    // M4：不再写入「设置页选定私钥」死配置文件（全仓无读取方）；
+    // 默认私钥由远程应用自身经 IntentResult 记录并在连接时使用。
     s->msg = "已选默认密钥";
   } else if (r.requestCode == IR_PICK_KEY) {
     s->msg = "已取消选择";

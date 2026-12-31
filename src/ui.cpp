@@ -25,8 +25,7 @@ const char* appDisplayName(const char* key) {
     {"sync",      "时间同步"},
     {"reader",    "阅读"},
     {"notes",     "笔记"},
-    {"calc",      "计算器"},
-    {"stopwatch", "秒表"},
+    // calc/stopwatch 已 ELF 化外置，名称由 .act.meta 提供
     {"battery",   "电量"},
     {"settings",  "设置"},
     {"about",     "关于"},
@@ -35,6 +34,7 @@ const char* appDisplayName(const char* key) {
     {"github",    "GitHub"},
     {"mail",      "邮件"},
     {"remote",    "远程"},
+    {"elfapp",    "外置应用"},
     {"ai",        "AI"},
     {"voice",     "语音"},
     {"timeroff",  "定时关机"},

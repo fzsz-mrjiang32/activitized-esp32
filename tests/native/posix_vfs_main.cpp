@@ -561,12 +561,22 @@ int runScenario(const char* name, PosixCtx& ctx, Fix& fix) {
     StoreItemMeta it = makeItem("hello_demo", itemMetaJsonName.c_str(), "1.0.0", b);
     expectedErr = STORE_ERR_META_MISSING;
     CHECK_OR_FAIL(!runInstall(it, urlBuf) && rep.err == STORE_ERR_META_MISSING, "meta_only accepted");
-  } else if (strcmp(name, "abi2") == 0) {
+  } else if (strcmp(name, "abi3") == 0) {
+    /* ABI 放宽 1..2 后：abi=2 合法入库（abi2_ok 场景），abi=3/0 仍拒绝 */
+    fake.payload = (fix.bytes("abi3"));
+    std::vector<uint8_t> b = fix.bytes("abi3");
+    StoreItemMeta it = makeItem("hello_demo", itemMetaJsonName.c_str(), "1.0.0", b);
+    expectedErr = STORE_ERR_ABI;
+    CHECK_OR_FAIL(!runInstall(it, urlBuf) && rep.err == STORE_ERR_ABI, "abi3 accepted");
+  } else if (strcmp(name, "abi2_ok") == 0) {
     fake.payload = (fix.bytes("abi2"));
     std::vector<uint8_t> b = fix.bytes("abi2");
     StoreItemMeta it = makeItem("hello_demo", itemMetaJsonName.c_str(), "1.0.0", b);
-    expectedErr = STORE_ERR_ABI;
-    CHECK_OR_FAIL(!runInstall(it, urlBuf) && rep.err == STORE_ERR_ABI, "abi2 accepted");
+    std::string abi2Sha = sha256Hex(b.data(), b.size());
+    expectedOk = true;
+    CHECK_OR_FAIL(runInstall(it, urlBuf), "abi2 install failed");
+    CHECK_OR_FAIL(rep.kind == STORE_INST_NEW && fileSha256(targetFull) == abi2Sha,
+                  "abi2 target wrong");
   } else if (strcmp(name, "bad_machine") == 0) {
     fake.payload = (fix.bytes("bad_machine"));
     std::vector<uint8_t> b = fix.bytes("bad_machine");
@@ -599,7 +609,7 @@ int runScenario(const char* name, PosixCtx& ctx, Fix& fix) {
     CHECK_OR_FAIL(!storeIndexParse((const uint8_t*)bad4, strlen(bad4), arr, 4, cnt, ie) && ie == STORE_ERR_INDEX_DUP_ID, "dup id index accepted");
     // 正向对照：真实 store/index.json 能解析且包体请求计数仍为 0
     std::vector<uint8_t> goodIdx = fix.bytes("index_json");
-    CHECK_OR_FAIL(storeIndexParse(goodIdx.data(), goodIdx.size(), arr, 4, cnt, ie) && cnt == 2 && ie == STORE_OK, "real index rejected");
+    CHECK_OR_FAIL(storeIndexParse(goodIdx.data(), goodIdx.size(), arr, 4, cnt, ie) && cnt == 4 && ie == STORE_OK, "real index rejected");
     CHECK_OR_FAIL(fake.calls == 0, "index parse triggered package download");
     reportErr = STORE_OK;
   } else if (strcmp(name, "update_ok") == 0) {
@@ -608,6 +618,17 @@ int runScenario(const char* name, PosixCtx& ctx, Fix& fix) {
     expectedOk = true;
     CHECK_OR_FAIL(runInstall(it2, urlBuf), "update to v2 failed");
     CHECK_OR_FAIL(rep.kind == STORE_INST_UPDATED && fileSha256(targetFull) == v2Sha, "update target not v2");
+  } else if (strcmp(name, "dedup_version_differs") == 0) {
+    /* 同 size+sha 但索引 version 与包内嵌 version 不一致：去重捷径不得命中，
+     * 必须触发完整下载校验路径（fake.calls==1）并由逐字段校验拒绝 */
+    CHECK_OR_FAIL(placeInSandbox(ctx, targetPath, v1), "preinstall v1 failed");
+    StoreItemMeta bad = it1;
+    snprintf(bad.version, sizeof(bad.version), "9.9.9");
+    fake.payload = v1;
+    expectedErr = STORE_ERR_META_VERSION;
+    CHECK_OR_FAIL(!runInstall(bad, urlBuf) && rep.err == STORE_ERR_META_VERSION,
+                  "stale version deduped");
+    CHECK_OR_FAIL(fake.calls == 1, "dedup fallthrough did not download");
   } else if (strcmp(name, "dedup_same") == 0) {
     CHECK_OR_FAIL(placeInSandbox(ctx, targetPath, v1), "preinstall v1 failed");
     expectedOk = true;

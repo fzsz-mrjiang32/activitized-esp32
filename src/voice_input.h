@@ -8,7 +8,7 @@ struct AsrConfig {
   String model;
 };
 AsrConfig asrConfigGet();
-void asrConfigSet(const AsrConfig& cfg);
+bool asrConfigSet(const AsrConfig& cfg);   // 持久化到 /.act.data/asr.txt，失败返回 false
 
 // 录音（阻塞约 maxMs），随后在下一次 tick 上传到 ASR；返回是否开始成功
 bool voiceBeginRecord(uint32_t maxMs = 4000);

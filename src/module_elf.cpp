@@ -36,6 +36,8 @@ struct ExecHdr {
 };
 
 static bool s_running = false;
+static bool s_app_loaded = false;   /* 驻留 ELF App 单实例守卫 */
+static int32_t s_exec_live = 0;     /* 存活内部可执行块计数（泄漏断言用） */
 static char s_log[kLogCap + 1u];
 static uint32_t s_log_len = 0;
 static bool s_log_trunc = false;
@@ -113,6 +115,7 @@ void* fw_alloc_exec(void* ctx, uint32_t size, uint32_t align) {
   hdr.raw_ptr = raw;
   hdr.magic = kExecHdrMagic;
   memcpy(reinterpret_cast<void*>(aligned - kExecHdrOffset), &hdr, sizeof(hdr));
+  ++s_exec_live;
   return reinterpret_cast<void*>(aligned);
 }
 
@@ -125,6 +128,7 @@ void fw_free_exec(void* ctx, void* ptr, uint32_t size) {
   memcpy(&hdr, reinterpret_cast<const void*>(aligned - kExecHdrOffset), sizeof(hdr));
   if (hdr.magic == kExecHdrMagic && hdr.raw_ptr != 0) {
     heap_caps_free(reinterpret_cast<void*>(hdr.raw_ptr));
+    if (s_exec_live > 0) --s_exec_live;
   }
 }
 
@@ -327,6 +331,91 @@ bool elfModuleRunFile(const char* path, const char* arg, uint32_t arg_len,
                 path ? path : "", out.err_name.c_str(), (long)out.exit_code,
                 (unsigned long)out.block_bytes);
   return out.ok;
+}
+
+bool elfAppLoaded() { return s_app_loaded; }
+
+int elfExecLiveBlocks() { return (int)s_exec_live; }
+
+bool elfAppLoadFile(const char* path, const ActModuleApi* api,
+                    actelf::ElfLoadedImage& out_img, String& err_text) {
+  err_text = "";
+  memset(&out_img, 0, sizeof(out_img));
+  if (!path || !path[0]) {
+    err_text = "未指定 .elf 应用路径";
+    return false;
+  }
+  if (s_app_loaded) {
+    err_text = "已有 ELF 应用驻留，请先退出";
+    return false;
+  }
+  if (!api || api->abi_version < ACT_MODULE_API_VERSION ||
+      api->struct_size < sizeof(ActModuleApi)) {
+    err_text = "宿主 API 表不是完整 v2 结构";
+    return false;
+  }
+
+  uint8_t* file_buf = nullptr;
+  uint32_t file_size = 0;
+  String local_err;
+  if (!readElfFile(path, file_buf, file_size, local_err)) {
+    err_text = local_err;
+    return false;
+  }
+
+  actelf::ElfPlatformHooks hooks = {
+      fw_alloc_exec, fw_free_exec, fw_prepare_exec, fw_stack_free, nullptr};
+  actelf::ElfLimits limits;
+  actelf::elfDefaultLimits(&limits);
+  actelf::ElfErrorDetail detail;
+  actelf::elfClearDetail(&detail);
+
+  actelf::ElfError err = actelf::elfLoad(&hooks, &limits, file_buf, file_size,
+                                         nullptr, 0, &out_img, &detail);
+  free(file_buf);  // 加载完成后立即释放文件字节缓冲
+  file_buf = nullptr;
+  if (err != actelf::ELF_OK) {
+    actelf::elfUnload(&hooks, &out_img);
+    err_text = String(actelf::elfErrorText(err)) + "（" +
+               String(actelf::elfErrorName(err)) + "）";
+    if (err == actelf::ELF_ERR_ALLOC) {
+      err_text += "，请求字节数 " + String((unsigned long)s_last_alloc_bytes) +
+                  "（内部可执行 RAM 不足）";
+    }
+    return false;
+  }
+
+  // 以 v2 API 表做一次性初始化入口（arg = 包路径）；rc!=0 = 拒绝驻留
+  int32_t rc = 0;
+  err = actelf::elfCallEntry(&out_img, &hooks, api, path, (uint32_t)strlen(path),
+                             &rc, &detail, &limits);
+  if (err != actelf::ELF_OK) {
+    actelf::elfUnload(&hooks, &out_img);
+    err_text = String(actelf::elfErrorText(err)) + "（" +
+               String(actelf::elfErrorName(err)) + "）";
+    return false;
+  }
+  if (rc != 0) {
+    actelf::elfUnload(&hooks, &out_img);
+    err_text = String("模块初始化返回 ") + String((long)rc) + "，拒绝驻留";
+    return false;
+  }
+  s_app_loaded = true;
+  Serial.printf("[elfapp] loaded %s blocksz=%lu live=%d\n", path,
+                (unsigned long)out_img.block_size, (int)s_exec_live);
+  return true;
+}
+
+void elfAppUnload(actelf::ElfLoadedImage& io_img) {
+  if (!io_img.loaded && io_img.block_base == nullptr) {
+    s_app_loaded = false;
+    return;
+  }
+  actelf::ElfPlatformHooks hooks = {
+      fw_alloc_exec, fw_free_exec, fw_prepare_exec, fw_stack_free, nullptr};
+  actelf::elfUnload(&hooks, &io_img);
+  s_app_loaded = false;
+  Serial.printf("[elfapp] unloaded live_exec_blocks=%d\n", (int)s_exec_live);
 }
 
 namespace {

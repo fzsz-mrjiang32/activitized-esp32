@@ -11,8 +11,6 @@ extern const App wifiApp;
 extern const App syncApp;
 extern const App readerApp;
 extern const App notesApp;
-extern const App calcApp;
-extern const App stopwatchApp;
 extern const App batteryApp;
 extern const App settingsApp;
 extern const App aboutApp;
@@ -28,6 +26,7 @@ extern const App spotifyCfgApp;
 extern const App vpnApp;
 extern const App elfRunnerApp;
 extern const App appMgrApp;
+extern const App elfAppApp;
 
 // VPN 本地代理轮询（由主循环非阻塞调用）
 void vpnProxyPoll();

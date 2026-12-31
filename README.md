@@ -4,14 +4,14 @@
 
 ## 功能概览
 
-- 桌面与输入：3×3 分页 Launcher，共 21 个内置入口（含「应用」管理器），分 3 页排布（9/9/3）。软键盘为 4×3 布局（左 3×3 内容键加右列大小写/数字、OK、删除），支持中文拼音整页翻页候选与右上角语音输入。中文字库 8363 字形，覆盖简体中文、西里尔、日文假名与 JIS 一级汉字、拉丁扩展。
+- 桌面与输入：3×3 分页 Launcher，共 19 个内置入口（含「应用」管理器），分 3 页排布（9/9/1）；已安装的外置 ELF 驻留应用（秒表、计算器等）追加在同一分页流之后，内嵌 40×40 图标与 `.act.meta` 名称。软键盘为 4×3 布局（左 3×3 内容键加右列大小写/数字、OK、删除），支持中文拼音整页翻页候选与右上角语音输入。中文字库 8363 字形，覆盖简体中文、西里尔、日文假名与 JIS 一级汉字、拉丁扩展。
 - 网络与图标：网络请求统一走 HTTPS，带 RAM + SD 持久化 TTL 缓存（`/cache/`），重启后仍可命中。图标来自 Tabler Icons (MIT)，运行时优先从 HTTPS 拉取 `icons.bin` 并缓存到 SD，断网退回同批 SVG 生成的内置点阵，不做手绘图标。界面遵循 Material Design 3 的 8px 网格与 1px 分隔线。
 - GitHub 与邮件：GitHub 触底自动翻页（最多 9 页 / 180 条），支持详情查看与 PAT Token 登录；配置、分页状态与事件缓存放 SD（`/github.txt`、`/github_state.txt`、`/github_cache.txt`）。IMAP 邮件配置与缓存落在 `/mail.txt`、`/mail_hdr.txt`、`/mail_body_*.txt`。
 - WiFi：多个网络凭据存 `/wifi.txt`，断线按序轮连，可在「已保存网络」子页查看、直连或删除，兼容旧版单条 NVS 迁移。
 - 音乐：支持网易云、Deezer、Spotify Web API，搜索分页、专辑/歌手浏览、歌词（LRCLIB 优先、网易云兜底）、收藏与历史落 SD、下载到 SD（带音频头校验与版权提示）。
 - AI 与语音：OpenAI 兼容 Chat Completions 接口（默认 DeepSeek，URL/Key/模型可改）；语音输入用 ES8311 麦克风录 16kHz WAV，上传 Whisper 兼容接口转写。
 - 远程：SSH / ADB / NC 三合一，共用终端视图与软键盘，细节见下节。
-- 系统与本地：电量 OCV 曲线加 EMA 滤波、深度睡眠与 PWR 唤醒、定时关机、60s 无操作屏保，以及 TOTP、天气、GitHub 动态、邮件、笔记、阅读、计算器、秒表、文件管理和「应用」管理器。
+- 系统与本地：电量 OCV 曲线加 EMA 滤波、深度睡眠与 PWR 唤醒、定时关机、60s 无操作屏保，以及 TOTP、天气、GitHub 动态、邮件、笔记、阅读、文件管理和「应用」管理器（计算器与秒表已外置为 ELF 驻留应用，见下文）。
 
 ## 按键说明
 
@@ -23,6 +23,15 @@
 | PWR 单击 | 下一页 / 下移 | 下一控件 | 呼出编辑菜单 |
 | PWR 双击 | 确定 / 打开 | 确定 | 中文候选整页翻页 |
 | PWR 长按 1.5s | 关机 | 关机 | 关机 |
+
+功能页特化按键（方向均遵循 BOOT=上、PWR=下 全局约定）：
+
+- 对时 sync（BOOT=立即同步）、天气 weather（BOOT=刷新）
+- music 播放页（BOOT=音量−5、PWR=+5）
+- remote 终端（BOOT/PWR=上下滚动、BOOT 长按=Ctrl-C）
+- touchcal（校准完成 BOOT=退出）
+- auth 令牌页（BOOT 上一个 · PWR 下一个 · 2xBOOT 返回）、阅读 reader（BOOT 单击：向上翻页 · PWR 短按：向下翻页）
+- 计算器/秒表已外置：计算器（BOOT 单击=计算、PWR 单击=基本/科学页切换）、秒表（BOOT 单击=开始/暂停、点按重置）
 
 电池冷启动时需按住 PWR 至芯片启动（GPIO17 完成供电自锁）再松手。更完整的操作说明见设备「关于」页。
 
@@ -41,7 +50,7 @@ SSH 用 `authMethod`（NVS 键名 `"authMethod"`）显式记录当前生效方�
 
 认证标签实时显示当前生效方式。私钥模式绝不回退密码：公钥被拒时直接报「私钥认证失败」，不会偷偷改用密码重试。旧固件升级迁移时，若 NVS 里没有 `authMethod`（读到 `0xFF` 哨兵），按原 `keyPath` 是否非空推断一次后落盘。
 
-只支持未加密的 OpenSSH Ed25519 与 RSA PKCS#1/PKCS#8 PEM，签名由 ESP32 PSA Crypto 完成，私钥内容不出设备。密码明文存 NVS。`ssh_crypto.cpp` 实现 `curve25519-sha256`、`aes128-ctr`、`hmac-sha2-256`、20s keepalive 与 28×12 `pty-req`；服务器主机密钥指纹只打印到串口，不做严格校验（类似 `StrictHostKeyChecking no`），不支持 vim/top 这类全屏光标程序。
+只支持未加密的 OpenSSH Ed25519 与 RSA PKCS#1/PKCS#8 PEM，签名由 ESP32 PSA Crypto 完成，私钥内容不出设备。默认密钥在远程应用内选择（设置页只负责发起文件选择），SD 根目录的 `id_ed25519` 即默认候选；不另写 `/.act.data/ssh_key.txt` 之类的死配置文件。密码明文存 NVS。`ssh_crypto.cpp` 实现 `curve25519-sha256`、`aes128-ctr`、`hmac-sha2-256`、20s keepalive 与 28×12 `pty-req`；服务器主机密钥指纹只打印到串口，不做严格校验（类似 `StrictHostKeyChecking no`），不支持 vim/top 这类全屏光标程序。
 
 ### ADB 配对与直连
 
@@ -89,7 +98,7 @@ python3 -m platformio run -e esp32s3 -j 8     # 或 ~/.platformio/penv/bin/pio r
 ### 模块二进制与 ABI 契约
 
 - 文件格式：小端 Xtensa ELF32 `ET_DYN`，重定位只放行 `R_XTENSA_NONE`、`R_XTENSA_GLOB_DAT`、`R_XTENSA_RELATIVE`，拒绝 `PT_INTERP` 与 `DT_NEEDED`。
-- 入口符号：`act_module_entry`，签名为 `int32_t (const ActModuleApi* api, const char* arg, uint32_t arg_len)`，编译时 `abi` 字段须为 1（对应 `ACT_MODULE_API_VERSION`）。
+- 入口符号：`act_module_entry`，签名为 `int32_t (const ActModuleApi* api, const char* arg, uint32_t arg_len)`，编译时 `abi` 字段须为 1 或 2（对应 `ACT_MODULE_API_VERSION` 当前为 2，v1 存量模块继续可运行）。
 - 宿主接口：模块只能通过 `ActModuleApi` 函数表调用 `log_write`、`host_mix`、`arg_view` 等导出能力，不能有未定义外部符号。
 - 加载与卸载：代码只分配内部可执行 RAM（`MALLOC_CAP_INTERNAL | MALLOC_CAP_EXEC`），不足即报错，不回退 PSRAM（PSRAM 不可执行取指）。执行返回后立即 `elfUnload` 释放内存，不驻留、不伪造原生 `App*`。
 
@@ -99,7 +108,7 @@ python3 -m platformio run -e esp32s3 -j 8     # 或 ~/.platformio/penv/bin/pio r
 
 | 节名 | 内容与大小约束 |
 |---|---|
-| `.act.meta` | UTF-8 JSON 对象，无 BOM、无结尾 NUL，2..2048 字节；必填 `format_version=1`、`id`、`name`、`version`、`abi`（须等于 `ACT_MODULE_API_VERSION`，当前为 1）；`entry` 缺省 `act_module_entry`，`icon` 缺省 `"inline:.act.icon"`，`author`/`description` 可选 |
+| `.act.meta` | UTF-8 JSON 对象，无 BOM、无结尾 NUL，2..2048 字节；必填 `format_version=1`、`id`、`name`、`version`、`abi`（须为 1..`ACT_MODULE_API_VERSION`，当前为 2）；`entry` 缺省 `act_module_entry`，`icon` 缺省 `"inline:.act.icon"`，`author`/`description` 可选 |
 | `.act.icon` | 恰好 200 字节，40×40 1-bit 位图，MSB 在左，每行 5 字节 |
 
 字段长度上限：`id` 2..32 字符，只允许小写字母、数字和下划线（`[a-z0-9_]`，不含连字符），`name` ≤64，`version` ≤32，`author` ≤64，`description` ≤256。两节都必须是 `SHT_PROGBITS`，不带 `SHF_ALLOC`（readelf 里无 `A` flag），`sh_addr=0`，且不落在任何 `PT_LOAD` 段内。加载器只映射 `PT_LOAD`，所以注入这两节不改变机器码的加载与执行契约，普通 `strip --strip-debug` 也不会删掉它们。
@@ -125,6 +134,16 @@ xtensa-esp32s3-elf-readelf -W -S hello_demo.elf    # 确认两节为 PROGBITS �
 
 `icon.bin` 是 200 字节的原始位图。`examples/elf_module/build.sh` 默认产出打包版 `hello.elf`，加 `--bare` 则只产出裸 ELF 供对比。
 
+### 外置驻留应用（elfapp）交互说明
+
+`abi` 为 2 且导出 `act_app_create/act_app_draw/act_app_event/act_app_destroy` 的包是驻留应用（本轮：秒表、计算器）。在 Launcher 或 appmgr 安装后，外置条目直接出现在桌面分页（内嵌 40×40 图标与名称），点击经 `Intent(IA_OPEN, "elfapp", 包路径)` 进入驻留宿主 Activity：
+
+- 进入时同步加载 ELF 并调 `act_module_entry` + `act_app_create`；同一时刻仅栈顶 1 个 ELF 驻留（内部可执行 RAM 有限，多实例不预留），重复启动明确提示。
+- 事件由宿主翻译为 v2 C ABI 数值事件码（TAP/SWIPE/KEY/KEY2/KEY_LONG/CONFIRM/BACK/LONG_TAP/TICK）；TICK 用 dx/dy 复用承载 `millis()` 低 32 位，节拍由包内 `act_app_tick_ms()` 声明（缺省 0 = 不转发）。模块侧解析时间必须经 `(uint16_t)` 中转拼接（`((uint32_t)(uint16_t)ev->dy << 16) | (uint16_t)ev->dx`），禁止直接 `(uint32_t)ev->dy` 符号扩展。
+- 绘制经 `draw_pixel/draw_fill_rect/draw_rect/draw_text/text_width` 完成，文本 UTF-8 由宿主 BMFont/CNFont 渲染；软键盘默认由宿主提供（`kb_open` 受理后事件由键盘接管，提交/取消各回传一次 TEXT 事件）。
+- BACK 未消费走默认 `finish`；退出即 `act_app_destroy` + `elfUnload`，内部可执行块计数归零（泄漏断言）。
+- abi=1 一次性模块误入 elfapp 会明确提示「该模块不是驻留应用」，引导到「应用 → 全部ELF」二次确认运行。
+
 ### 「应用」管理器（appmgr）用法
 
 应用标识为 `appmgr`（label「应用」），有两个入口：Launcher 第 3 页的「应用」图标（slot 20），以及「设置」列表末项「应用管理」（设置 `case 14`）。列表页独立扫描 `/.act.data/modules/` 下的 `.elf` 文件，`APP_PKG_MAX=32`，不会与原有 16 槽 `.bin` 模块争位置；`.elf.part`、`.elf.bak` 与 `.bin` 都不会被当成已安装应用。详情页显示 40×40 内嵌图标和版本信息。
@@ -140,6 +159,10 @@ xtensa-esp32s3-elf-readelf -W -S hello_demo.elf    # 确认两节为 PROGBITS �
 
 - `store_src/hello_demo/`：id `hello_demo`，演示参数读取与 `host_mix`
 - `store_src/mix_echo/`：id `mix_echo`，演示 `.data`/`.bss` 全局状态
+- `store_src/stopwatch/`：id `stopwatch`，秒表驻留 ELF App（abi=2，原内置版外置化）
+- `store_src/calc/`：id `calc`，计算器驻留 ELF App（abi=2，自带最小数学套件）
+
+内置计算器与秒表已从固件移除（`xtensa-esp32s3-elf-size` 口径合计约 10.2 KB text+rodata+data，见 `store_src/` 对照编译）；未安装对应外置包时桌面不再有这两个入口，属预期降级，商店一键安装即可找回。`python3 tools/build_store.py --check` 现在核对 4 个包（hello_demo、mix_echo、stopwatch、calc）。
 
 常用命令：
 
@@ -168,11 +191,11 @@ python3 tools/build_store.py --check
 python3 tests/test_ext_unit.py
 python3 tests/test_ext_integration.py
 python3 tests/test_antipatterns.py
-python3 tests/run_all.py                     # 全量 11 组测试（需 Xtensa 工具链与 qemu-xtensa，缺失会明确失败）
+python3 tests/run_all.py                     # 全量 13 组测试（需 Xtensa 工具链与 qemu-xtensa，缺失会明确失败）
 python3 -m platformio run -e esp32s3         # 或环境内 pio run -e esp32s3
 ```
 
-测试不静默 skip：找不到 Xtensa 交叉工具链或 `qemu-xtensa` 时测试直接抛异常失败。`run_all.py` 的全量 11 组包含原有 9 组、纯核心 x86 ASan/UBSan 与 QEMU 双跑单测（含 mutant 反证与 `build_store` 自检）、QEMU 注入包真实执行 + POSIX 事务故障矩阵、`appmgr` Intent 路由、14 类反模式双向扫描和 README 文风检查。
+测试不静默 skip：找不到 Xtensa 交叉工具链或 `qemu-xtensa` 时测试直接抛异常失败。`run_all.py` 的全量 13 组包含原有 9 组、纯核心 x86 ASan/UBSan 与 QEMU 双跑单测（含 mutant 反证与 `build_store` 自检）、QEMU 注入包真实执行 + POSIX 事务故障矩阵、`appmgr` Intent 路由、14 类反模式双向扫描、README 文风检查，以及 ELF App 驻留集成与 ABI v2 兼容矩阵（第 12 组）与 SoftF 软浮点对照 fuzz（第 13 组，QA harness 固化：四则/近相消/解析/超越/格式化对照与 B1-B4 回归）。
 
 ### 信任边界与已知限制
 

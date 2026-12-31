@@ -1285,7 +1285,11 @@ static void mailApplyField(MailState* s, int field, String v) {
     }
     case 1: {
       long p = v.toInt();
-      s->cfg.port = (p >= 1 && p <= 65535) ? (uint16_t)p : 993;
+      if (p < 1 || p > 65535) {
+        s->err = "端口须为 1-65535";   // M3：非法端口明确报错，不保存不静默改 993
+        return;
+      }
+      s->cfg.port = (uint16_t)p;
       break;
     }
     case 2:
@@ -1295,7 +1299,6 @@ static void mailApplyField(MailState* s, int field, String v) {
       s->cfg.pass = v;
       break;
   }
-  if (s->cfg.port == 0) s->cfg.port = 993;
   mailSaveConfig(s->cfg);
   mailInvalidateCache();
   mailSyncCfg(s);
@@ -1304,7 +1307,7 @@ static void mailApplyField(MailState* s, int field, String v) {
 static void mailCfgActivate(MailState* s, int idx) {
   if (idx < 0 || idx >= 5) return;
   if (idx == 4) {
-    if (s->cfg.port == 0) s->cfg.port = 993;
+    // M3：端口合法性由 mailApplyField 显式校验（加载期遗留 0 值在 mailLoadConfig 后归一）
     mailSaveConfig(s->cfg);
     mailInvalidateCache();
     mailStartLoad(s, true);

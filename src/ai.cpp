@@ -38,9 +38,11 @@ AiConfig aiConfigGet() {
   return c;
 }
 
-void aiConfigSet(const AiConfig& cfg) {
-  // 保留符号兼容：设置入口已移除，统一由 SD 卡文件提供
-  (void)cfg;
+// A2：真持久化到 /.act.data/ai.txt（KEY=/URL=/MODEL= 键值对，与 aiConfigGet 解析兼容）
+bool aiConfigSet(const AiConfig& cfg) {
+  if (!sdReady()) return false;
+  String txt = "KEY=" + cfg.key + "\nURL=" + cfg.url + "\nMODEL=" + cfg.model + "\n";
+  return sdWriteText(actPath("ai.txt"), txt);
 }
 
 // 从 JSON 响应中提取 choices[0].message.content（兼容 \\n、\\uXXXX 与 UTF-8 多语言）

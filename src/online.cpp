@@ -33,7 +33,7 @@ const char* sourceName(uint8_t src) {
   }
 }
 
-// Spotify Bearer Token 从 SD 卡 /.act.data/spotify.txt 读取（设置入口已移除）
+// Spotify Bearer Token 从 SD 卡 /.act.data/spotify.txt 读取（读侧零改动即闭环）
 String spotifyTokenGet() {
   String t;
   if (!sdReady() || !sdReadText(actPath("spotify.txt"), t, 1024)) return "";
@@ -41,9 +41,10 @@ String spotifyTokenGet() {
   return t;
 }
 
-void spotifyTokenSet(const String& token) {
-  // 兼容保留：统一由 SD 卡文件提供
-  (void)token;
+// Spotify Bearer Token 持久化：写同路径 SD 文件（A1：原为空实现静默丢数据）
+bool spotifyTokenSet(const String& token) {
+  if (!sdReady()) return false;
+  return sdWriteText(actPath("spotify.txt"), token);
 }
 
 // ------------------------- 轻量 JSON 解析（范围式） -------------------------

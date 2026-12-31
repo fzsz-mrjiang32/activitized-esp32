@@ -775,6 +775,48 @@ static int run_custom_limits(const EmbeddedCase& c) {
   return ok ? 0 : 92;
 }
 
+/* elfFindSymbol 正反例：入口函数按名命中且地址等于 entry_addr；
+ * 数据符号（STT_OBJECT）与未定义名字必须被过滤返回 nullptr。 */
+static int run_findsym(const EmbeddedCase& c) {
+  ElfErrorDetail detail;
+  actelf::elfClearDetail(&detail);
+  Counters before = counters_now();
+  actelf::ElfLoadedImage img;
+  ElfError err = actelf::elfLoad(&g_hooks, nullptr, c.data, c.size,
+                                 g_exports, 1u, &img, &detail);
+  if (err != actelf::ELF_OK) {
+    emit_result(c.name, "load_failed", err, 0, detail, false, false);
+    return 93;
+  }
+  bool ok = true;
+  void* fn = actelf::elfFindSymbol(&img, "act_module_entry");
+  uintptr_t entry_saved = img.entry_addr;
+  if (!fn || (uintptr_t)fn != entry_saved) ok = false;
+
+  void* data_sym = actelf::elfFindSymbol(&img, "g_findsym_probe_data");
+  if (data_sym != nullptr) ok = false;   /* STT_OBJECT 必须被类型过滤拒绝 */
+
+  void* missing = actelf::elfFindSymbol(&img, "no_such_symbol_qq");
+  if (missing != nullptr) ok = false;
+
+  if (actelf::elfFindSymbol(nullptr, "act_module_entry") != nullptr) ok = false;
+  if (actelf::elfFindSymbol(&img, nullptr) != nullptr) ok = false;
+  actelf::elfUnload(&g_hooks, &img);
+
+  if (!counters_clean(before) || g_live_blocks != 0) ok = false;
+  write_str("FINDSYM_OK entry_match=");
+  write_u32(fn && (uintptr_t)fn == entry_saved ? 1u : 0u);
+  write_str(" data_rejected=");
+  write_u32(data_sym == nullptr ? 1u : 0u);
+  write_str(" missing_null=");
+  write_u32(missing == nullptr ? 1u : 0u);
+  write_str(" live=");
+  write_i32(g_live_blocks);
+  write_str("\n");
+  emit_result(c.name, ok ? "ran" : "findsym_failed", actelf::ELF_OK, 0, detail, false, ok);
+  return ok ? 0 : 94;
+}
+
 static int run_one(const EmbeddedCase& c) {
   switch (c.mode) {
     case 3: return run_negative(c);
@@ -784,6 +826,7 @@ static int run_one(const EmbeddedCase& c) {
     case 7: return run_call_reject(c);
     case 8: return run_fuzz(c);
     case 9: return run_custom_limits(c);
+    case 10: return run_findsym(c);
     default: return run_positive(c);
   }
 }

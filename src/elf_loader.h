@@ -87,8 +87,20 @@ struct ElfLoadedImage {
   uintptr_t exec_lo;
   uintptr_t exec_hi;
   uint32_t span_lo_vaddr;
+  /* ---- v2 追加：.dynsym/.dynstr 运行期元数据（elfLoad 成功后回填，
+   *      供 elfFindSymbol 按名解析 act_app_*；unload/clear 一并清零） ---- */
+  uintptr_t symtab_addr;    /* 运行期 .dynsym 基址（load_bias + vaddr） */
+  uintptr_t strtab_addr;    /* 运行期 .dynstr 基址 */
+  uint32_t  strtab_bytes;   /* DT_STRSZ */
+  uint32_t  sym_count;      /* nchain（validate_image 已校验 <= max_symbols） */
   bool loaded;
 };
+
+/* 按名查找已定义函数符号；返回运行时地址（含 load_bias），未找到/非法返回 nullptr。
+ * 仅线性扫描（<=4096 符号、每次驻留仅 5 次查找）；名字与 NUL 边界由 validate_image
+ * 对全部符号的既有预检保证，此处不再重复校验字符串边界。
+ * 只接受 STT_FUNC / STT_NOTYPE 且非 SHN_UNDEF、地址落在可执行区间内的符号。 */
+void* elfFindSymbol(const ElfLoadedImage* img, const char* name);
 
 struct ElfImageInfo {
   uint16_t machine, type;

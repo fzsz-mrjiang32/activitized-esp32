@@ -188,7 +188,7 @@ static void authDrawView(AuthState* s, Canvas& c) {
   }
 
   txtCenter(c, SCR_W / 2, 158, "点按 / 左右滑动切换令牌", TF_SMALL);
-  txtCenter(c, SCR_W / 2, 182, "BOOT 下一个   2xBOOT 返回", TF_SMALL);
+  txtCenter(c, SCR_W / 2, 182, "BOOT 上一个 · PWR 下一个 · 2xBOOT 返回", TF_SMALL);
 }
 
 static void authDraw(void* p, Canvas& c) {

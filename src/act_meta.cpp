@@ -709,7 +709,9 @@ bool parseMetaJson(const uint8_t* data, size_t len, ActPkgMeta& out, ActMetaErr&
       int64_t v = 0;
       size_t pos = valuePos;
       if (!actjson::readInt(p, pos, v)) { err = ACT_META_ERR_FIELD_TYPE; return false; }
-      if (v != (int64_t)ACT_MODULE_API_VERSION) { err = ACT_META_ERR_ABI; return false; }
+      /* ABI v2 起接受 1..ACT_MODULE_API_VERSION：v1 存量模块仍可安装，
+       * 0 与超过当前版本的 abi 一律拒绝。 */
+      if (v < 1 || v > (int64_t)ACT_MODULE_API_VERSION) { err = ACT_META_ERR_ABI; return false; }
       reqMask |= 16u;
     } else if (actjson::keyEquals(p, key, "icon")) {
       char ib[32];

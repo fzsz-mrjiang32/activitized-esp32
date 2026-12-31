@@ -25,6 +25,18 @@ bool elfModuleInspectFile(const char* path, uint32_t* out_size, String& err_text
 bool elfModuleRunFile(const char* path, const char* arg, uint32_t arg_len,
                       ElfModuleRunSummary& out);
 
+/* ---- 驻留 ELF App（elfapp Activity 专用，见 src/apps_elfapp.cpp） ----
+ * 加载：读文件缓冲 + actelf::elfLoad（复用 MALLOC_CAP_INTERNAL|EXEC 分配钩子）
+ *      并以传入的 v2 API 表调 act_module_entry 做初始化（rc!=0 视为拒绝驻留）。
+ * 调用方随后用 actelf::elfFindSymbol 解析 act_app_*；模块地址空间在卸载前一直有效。
+ * 卸载：elfUnload 归还全部 EXEC/数据块。同一时刻仅允许 1 份驻留镜像。 */
+bool elfAppLoadFile(const char* path, const ActModuleApi* api,
+                    actelf::ElfLoadedImage& out_img, String& err_text);
+void elfAppUnload(actelf::ElfLoadedImage& io_img);
+bool elfAppLoaded();
+/* 当前存活的内部可执行块计数（0 = 无泄漏；elfAppUnload 后必须归零）。 */
+int elfExecLiveBlocks();
+
 enum AppPkgTag : uint8_t {
   APP_PKG_TAG_READY = 0,
   APP_PKG_TAG_UNPACKED,

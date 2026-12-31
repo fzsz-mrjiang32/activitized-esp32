@@ -40,9 +40,11 @@ AsrConfig asrConfigGet() {
   return c;
 }
 
-void asrConfigSet(const AsrConfig& cfg) {
-  // 设置入口已移除，统一由 SD 卡文件提供
-  (void)cfg;
+// A2：真持久化到 /.act.data/asr.txt（KEY=/URL=/MODEL=，与 asrConfigGet 解析兼容）
+bool asrConfigSet(const AsrConfig& cfg) {
+  if (!sdReady()) return false;
+  String txt = "KEY=" + cfg.key + "\nURL=" + cfg.url + "\nMODEL=" + cfg.model + "\n";
+  return sdWriteText(actPath("asr.txt"), txt);
 }
 
 namespace {

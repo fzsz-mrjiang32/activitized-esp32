@@ -560,7 +560,8 @@ void runMetaSuite() {
     "{\"format_version\":1,\"id\":\"ab\",\"name\":\"\",\"version\":\"1\",\"abi\":1}",
     "{\"format_version\":1,\"id\":\"ab\",\"name\":\"a\\nb\",\"version\":\"1\",\"abi\":1}",
     "{\"format_version\":1,\"id\":\"ab\",\"name\":\"n\",\"version\":\"bad ver\",\"abi\":1}",
-    "{\"format_version\":1,\"id\":\"ab\",\"name\":\"n\",\"version\":\"1\",\"abi\":2}",
+    "{\"format_version\":1,\"id\":\"ab\",\"name\":\"n\",\"version\":\"1\",\"abi\":0}",
+    "{\"format_version\":1,\"id\":\"ab\",\"name\":\"n\",\"version\":\"1\",\"abi\":3}",
     "{\"format_version\":1,\"id\":\"ab\",\"name\":\"n\",\"version\":\"1\",\"abi\":1,\"entry\":\"other\"}",
     "{\"format_version\":1,\"id\":\"ab\",\"name\":\"n\",\"version\":\"1\",\"abi\":1,\"icon\":\"remote.png\"}",
     "{\"format_version\":1,\"id\":\"ab\",\"name\":\"n\",\"version\":\"1\",\"abi\":1,\"author\":\"a\\nb\"}",
@@ -586,6 +587,21 @@ void runMetaSuite() {
     CHECK(actMetaParse(s_elfBuf, gsN, meta, icon, flags, err) == ACT_META_OK);
     CHECK(strEq(meta.id, "hello_demo") && strEq(meta.name, "\xF0\x9F\x98\x80 图标"));
     CHECK(strEq(meta.author, "") && strEq(meta.description, ""));
+    ++g_metaCases;
+  }
+
+  // ABI 放宽后 abi=2 与 abi=1 均合法；abi=0/3 仍拒绝（上方负例已覆盖）
+  {
+    const char* metaAbi2 =
+        "{\"format_version\":1,\"id\":\"ab\",\"name\":\"n\",\"version\":\"1\",\"abi\":2}";
+    uint32_t n2 = buildTestElf(s_elfBuf, sizeof(s_elfBuf), (const uint8_t*)metaAbi2,
+                               (uint32_t)sLen(metaAbi2), s_icon, def);
+    ActPkgMeta meta;
+    uint8_t icon[ACT_ICON_BYTES];
+    uint32_t flags = 0;
+    ActMetaErr err = ACT_META_ERR_OK;
+    CHECK(actMetaParse(s_elfBuf, n2, meta, icon, flags, err) == ACT_META_OK);
+    CHECK(strEq(meta.id, "ab"));
     ++g_metaCases;
   }
 

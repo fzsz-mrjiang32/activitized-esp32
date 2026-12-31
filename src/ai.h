@@ -8,7 +8,7 @@ struct AiConfig {
   String model;
 };
 AiConfig aiConfigGet();
-void aiConfigSet(const AiConfig& cfg);
+bool aiConfigSet(const AiConfig& cfg);   // 持久化到 /.act.data/ai.txt，失败返回 false
 
 // 阻塞请求一次问答（主循环 TICK 调用）；成功返回 true
 bool aiAsk(const String& prompt, String& reply, String& err);

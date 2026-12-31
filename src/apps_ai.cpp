@@ -141,6 +141,7 @@ enum CfgKind : uint8_t { CFG_AI, CFG_ASR };
 struct ApiCfgState {
   CfgKind kind;
   String url, key, model;
+  String msg;                    // 保存结果提示（显式状态，不再静默）
   Button* btns[3] = {nullptr};
   ComponentPanel panel;
   int edit = -1;
@@ -160,8 +161,10 @@ static void cfgLoad(ApiCfgState* s) {
   }
 }
 static void cfgSave(ApiCfgState* s) {
-  if (s->kind == CFG_AI) aiConfigSet({s->url, s->key, s->model});
-  else                   asrConfigSet({s->url, s->key, s->model});
+  // A2：setter 真持久化并检查返回值，给显式保存结果提示
+  bool ok = (s->kind == CFG_AI) ? aiConfigSet({s->url, s->key, s->model})
+                                : asrConfigSet({s->url, s->key, s->model});
+  s->msg = ok ? "已保存到 SD 卡" : "保存失败（SD 未就绪）";
 }
 static void cfgSync(ApiCfgState* s) {
   s->btns[0]->setLabel("URL: " + (s->url.length() > 26 ? s->url.substring(0, 26) + "…" : s->url));
@@ -203,6 +206,7 @@ static void cfgDraw(void* p, Canvas& c) {
   txtDraw(c, 6, 25, s->kind == CFG_AI ? "AI API (OpenAI兼容)" : "语音识别 (Whisper)", TF_SMALL);
   c.drawLine(0, 28, SCR_W - 1, 28, 1);
   s->panel.draw(c);
+  if (s->msg.length()) txtCenter(c, SCR_W / 2, 194, s->msg.c_str(), TF_SMALL);
 }
 static bool cfgEvent(void* p, const Event& e) {
   ApiCfgState* s = (ApiCfgState*)p;

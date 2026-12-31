@@ -20,9 +20,9 @@ REQUIRED_SUBSTRINGS = [
     "IA_PICK_FILE", "IR_PICK_ELF", "IR_RUN_ELF", "elfrun",
     "python3 tests/run_all.py", "python3 tools/build_store.py",
     "使用密码登录", "显式", "不回退", "6 位数字", "留空直连",
-    "无 MMU", "act_module_entry", "21 个内置入口（含「应用」管理器）",
+    "无 MMU", "act_module_entry", "19 个内置入口（含「应用」管理器）",
     "42×200 = 8400 字节", "/.act.data/modules/<id>.elf", "setInsecure()",
-    "全量 11 组测试",
+    "全量 13 组测试",
 ]
 
 
@@ -77,7 +77,7 @@ def test_readme_style():
     assert "42×2000" not in full and "19 个应用" not in full, "旧笔误未清理"
     assert "「不使用密钥（密码登录）」" not in full, "旧清除私钥错误说法未清理"
 
-    # 5. 与代码事实交叉核对：registry.cpp 中 launcher=true 恰为 21 个
+    # 5. 与代码事实交叉核对：registry.cpp 中 launcher=true 恰为 19 个（calc/stopwatch 已 ELF 化外置）
     reg = (ROOT / "src" / "registry.cpp").read_text(encoding="utf-8")
     rows = re.findall(r"add\(\{([^}]*)\}\)", reg)
     launchers = []
@@ -85,11 +85,11 @@ def test_readme_style():
         parts = [p.strip() for p in r.split(",")]
         if len(parts) >= 7 and parts[5] == "true":
             launchers.append(parts[0])
-    assert len(launchers) == 21, f"registry launcher=true 实际 {len(launchers)}"
+    assert len(launchers) == 19, f"registry launcher=true 实际 {len(launchers)}"
     assert '"appmgr"' in launchers
     assert len(launchers) == len(set(launchers))
 
-    print("[readme] PASS 文风禁词/emoji/破折号/加粗/必备契约/21 入口交叉核对")
+    print("[readme] PASS 文风禁词/emoji/破折号/加粗/必备契约/19 入口交叉核对")
 
 
 if __name__ == "__main__":

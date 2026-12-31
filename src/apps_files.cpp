@@ -213,11 +213,11 @@ static void filesSendIntent(FilesState* s, const String& full, const String& nam
   if (isElf(name)) {
     if (!mgr.startActivity(Intent(IA_OPEN, "elfrun", full))) s->hint = "无法打开运行页";
   } else if (isMp3(name)) {
-    // 标准 Intent：把 MP3 交给音乐 Activity 播放
-    mgr.startActivity(Intent(IA_PLAY, "music", full));
+    // 标准 Intent：把 MP3 交给音乐 Activity 播放（H3：检查返回值）
+    if (!mgr.startActivity(Intent(IA_PLAY, "music", full))) s->hint = "无法打开目标应用";
   } else {
-    // 标准 Intent：启动文本编辑 Activity（files 自身处理 IA_EDIT）
-    mgr.startActivity(Intent(IA_EDIT, "files", full));
+    // 标准 Intent：启动文本编辑 Activity（files 自身处理 IA_EDIT，H3：检查返回值）
+    if (!mgr.startActivity(Intent(IA_EDIT, "files", full))) s->hint = "无法打开目标应用";
   }
 }
 
@@ -489,11 +489,8 @@ struct ReaderState {
 static const char* kReaderFallback =
     "欢迎使用墨水电纸阅读器！\n\n"
     "把想要阅读的文本放到 SD 卡的 /readme.txt（FAT32 格式），重新打开本应用即可显示。\n\n"
-    "操作方式：\n"
-    "· 上下滑动：滚动画布\n"
-    "· BOOT 单击：向下翻页\n"
-    "· PWR 短按：向上翻页\n"
-    "· BOOT 双击：返回\n\n"
+"· BOOT 单击：向上翻页\n"
+    "· PWR 短按：向下翻页\n"
     "SD 卡文件说明：\n"
     "· /totp.txt：身份验证器令牌，每行一个\n"
     "  示例：GitHub:JBSWY3DPEHPK3PXP\n"

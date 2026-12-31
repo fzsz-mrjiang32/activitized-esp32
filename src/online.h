@@ -44,9 +44,9 @@ int  onlineArtistTracks(uint8_t source, const String& artistId, OnlineSong* out,
 // 歌词（LRCLIB 优先，网易云 lrc 兜底）；返回纯文本歌词（含时间轴由调用方选择剥离）
 bool onlineLyrics(const OnlineSong& song, String& out);
 
-// Spotify Bearer Token（从 SD 卡 /.act.data/spotify.txt 读取）
+// Spotify Bearer Token（SD 卡 /.act.data/spotify.txt 读写，保存失败返回 false）
 String spotifyTokenGet();
-void   spotifyTokenSet(const String& token);
+bool   spotifyTokenSet(const String& token);
 
 // URL 编码（UTF-8）
 String urlEncode(const String& s);

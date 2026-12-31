@@ -2,13 +2,22 @@
   "format_version": 1,
   "packages": [
     {
+      "id": "calc",
+      "name": "计算器",
+      "version": "1.0.0",
+      "author": "activitized",
+      "description": "科学计算器：表达式输入，BOOT 单击计算，PWR 切换基本/科学页",
+      "size": 31660,
+      "sha256": "0d6dce086243d94d9d3019da6ae245cc9e2b4a331b4901a9f492aab7df347501"
+    },
+    {
       "id": "hello_demo",
       "name": "Hello 演示",
       "version": "1.0.0",
       "author": "activitized",
       "description": "商店打包与内嵌图标示例\n演示参数读取与返回值混合",
       "size": 2844,
-      "sha256": "e70a7375691dda112884b89ddda78c067768a15c787c1c8055e6cb721d6c1171"
+      "sha256": "601d8847f86ac488287d11db9c9684106fda6932785259a504036a2507c35175"
     },
     {
       "id": "mix_echo",
@@ -17,7 +26,16 @@
       "author": "activitized",
       "description": "读取参数首字节与 host_mix 计算示例值",
       "size": 2780,
-      "sha256": "5c774993ca6af6a9be3789849df1cb77ca41b24cd9923f94e9d556e3405b1ab6"
+      "sha256": "0dbba892f9f909847125a3bc79a50f4548e3a30612c872a635292c4d8dba7ba3"
+    },
+    {
+      "id": "stopwatch",
+      "name": "秒表",
+      "version": "1.0.0",
+      "author": "activitized",
+      "description": "秒表：BOOT 单击开始/暂停，点按重置；原内置版外置化",
+      "size": 4692,
+      "sha256": "b77ea53d2259fedf7271f639d2b4b44ef988a6f3c3dcd20c4485d4e8eb9f8df8"
     }
   ]
 }

@@ -74,6 +74,10 @@ static void clear_loaded(ElfLoadedImage* img) {
   img->exec_lo = 0;
   img->exec_hi = 0;
   img->span_lo_vaddr = 0;
+  img->symtab_addr = 0;
+  img->strtab_addr = 0;
+  img->strtab_bytes = 0;
+  img->sym_count = 0;
   img->loaded = false;
 }
 
@@ -861,6 +865,11 @@ ElfError elfLoad(const ElfPlatformHooks* hooks,
   }
   tmp.exec_lo = (uintptr_t)exec_lo;
   tmp.exec_hi = (uintptr_t)exec_hi;
+  /* v2：回填 .dynsym/.dynstr 运行期元数据，供 elfFindSymbol 使用。 */
+  tmp.symtab_addr = (uintptr_t)(load_bias_u32 + v.symtab_vaddr);
+  tmp.strtab_addr = (uintptr_t)(load_bias_u32 + v.strtab_vaddr);
+  tmp.strtab_bytes = v.strsz;
+  tmp.sym_count = v.nchain;
 
   if (hooks->prepare_exec && !hooks->prepare_exec(hooks->ctx, base, v.span_bytes)) {
     hooks->free_exec(hooks->ctx, base, v.span_bytes);
@@ -919,6 +928,42 @@ void elfUnload(const ElfPlatformHooks* hooks, ElfLoadedImage* io_loaded) {
     hooks->free_exec(hooks->ctx, io_loaded->block_base, io_loaded->block_size);
   }
   clear_loaded(io_loaded);
+}
+
+void* elfFindSymbol(const ElfLoadedImage* img, const char* name) {
+  if (!img || !img->loaded || !name) return nullptr;
+  if (img->symtab_addr == 0 || img->strtab_addr == 0 ||
+      img->strtab_bytes == 0 || img->sym_count == 0 ||
+      img->exec_lo >= img->exec_hi) {
+    return nullptr;
+  }
+  const uint8_t* sym_base = reinterpret_cast<const uint8_t*>(img->symtab_addr);
+  const uint8_t* str_base = reinterpret_cast<const uint8_t*>(img->strtab_addr);
+  for (uint32_t i = 0; i < img->sym_count; ++i) {
+    /* 字节读 16B Elf32_Sym（不强转），避免对齐与别名问题。 */
+    const uint8_t* sp = sym_base + (uintptr_t)i * 16u;
+    uint32_t st_name = (uint32_t)sp[0] | ((uint32_t)sp[1] << 8) |
+                       ((uint32_t)sp[2] << 16) | ((uint32_t)sp[3] << 24);
+    uint32_t st_value = (uint32_t)sp[4] | ((uint32_t)sp[5] << 8) |
+                        ((uint32_t)sp[6] << 16) | ((uint32_t)sp[7] << 24);
+    uint8_t st_info = sp[12];
+    uint16_t st_shndx = (uint16_t)((uint16_t)sp[14] | ((uint16_t)sp[15] << 8));
+    if (st_shndx == 0x0000u /* SHN_UNDEF */) continue;
+    if (st_name >= img->strtab_bytes) continue;
+    const char* sname = reinterpret_cast<const char*>(str_base + st_name);
+    /* 名字 NUL 边界已由 validate_image 全量预检，这里只做等值比较。 */
+    if (!str_eq_bounded(sname, name, 256u)) continue;
+    uint8_t st_type = st_info & 0x0fu;
+    if (st_type != 0x02u /* STT_FUNC */ && st_type != 0x00u /* STT_NOTYPE */) continue;
+    if ((st_value & 1u) != 0) continue;
+    uint32_t addr_u32 = (uint32_t)(uintptr_t)img->load_bias + st_value;
+    if (addr_u32 < (uint32_t)(uintptr_t)img->exec_lo ||
+        addr_u32 >= (uint32_t)(uintptr_t)img->exec_hi) {
+      continue;
+    }
+    return reinterpret_cast<void*>((uintptr_t)addr_u32);
+  }
+  return nullptr;
 }
 
 ElfError elfRun(const ElfPlatformHooks* hooks,

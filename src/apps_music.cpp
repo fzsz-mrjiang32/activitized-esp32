@@ -1354,7 +1354,7 @@ const App musicApp = {
 // ======================== Spotify Bearer Token 设置 ========================
 struct SpState {
   SoftKeyboard kb;
-  bool done = false;
+  String err;
 };
 static void* spCreate() {
   SpState* s = new SpState();
@@ -1365,16 +1365,30 @@ static void spDestroy(void* p) { delete (SpState*)p; }
 static void spDraw(void* p, Canvas& c) {
   SpState* s = (SpState*)p;
   c.fillScreen(0);
+  if (s->err.length()) {
+    txtCenter(c, SCR_W / 2, 100, s->err.c_str(), TF_SMALL);
+    uiFooterHint(c, "双击 BOOT 返回");
+    return;
+  }
   s->kb.draw(c);
 }
 static bool spEvent(void* p, const Event& e) {
   SpState* s = (SpState*)p;
+  if (s->err.length()) {          // 保存失败态：任意 BOOT 双击退出（显式失败，不谎报成功）
+    if (e.type == Event::BACK) { mgr.finish(IntentResult(0, false, s->err)); return true; }
+    return false;
+  }
   int r = s->kb.handleEvent(e);
   if (r == 2) {
     String v = String(s->kb.text());
     v.trim();
-    spotifyTokenSet(v);
-    mgr.finish(IntentResult(0, true, v));
+    bool ok = spotifyTokenSet(v);   // A1：真保存并检查结果，不再静默丢弃
+    if (!ok) {
+      s->kb.close();
+      s->err = "保存失败（SD 未就绪）";
+      return true;
+    }
+    mgr.finish(IntentResult(0, true, "已保存 Spotify Token"));
     return true;
   }
   if (r < 0) { mgr.finish(IntentResult(0, false)); return true; }

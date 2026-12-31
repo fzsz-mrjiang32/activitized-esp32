@@ -69,7 +69,11 @@ def test_store_build_and_check():
 
     # 用 Python 独立复核 index size/sha256
     idx = json.loads((ROOT / "store" / "index.json").read_text(encoding="utf-8"))
-    assert idx["format_version"] == 1 and len(idx["packages"]) == 2
+    # 本轮商店 4 个包：hello_demo / mix_echo + ELF 化的 stopwatch / calc（abi=2）
+    assert idx["format_version"] == 1 and len(idx["packages"]) == 4, \
+        f"store/index.json 应含 4 个包，实际 {len(idx['packages'])}"
+    pkg_ids = {item["id"] for item in idx["packages"]}
+    assert {"hello_demo", "mix_echo", "stopwatch", "calc"} == pkg_ids
     for item in idx["packages"]:
         raw = (ROOT / "store" / "packages" / (item["id"] + ".elf")).read_bytes()
         assert len(raw) == item["size"]

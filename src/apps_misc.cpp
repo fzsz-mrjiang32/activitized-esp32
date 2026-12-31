@@ -56,77 +56,8 @@ const App clockApp = {
 };
 
 // ============================== 秒表 ==============================
-struct SwState {
-  bool running = false;
-  uint32_t startMs = 0;
-  uint32_t accumMs = 0;
-  int32_t lastSec = -1;
-};
-
-static uint32_t swElapsed(const SwState* s, uint32_t now) {
-  return s->accumMs + (s->running ? (now - s->startMs) : 0);
-}
-
-static void swDraw(void* p, Canvas& c) {
-  SwState* s = (SwState*)p;
-  uint32_t e = swElapsed(s, millis());
-  uint32_t sec = e / 1000;
-  char buf[24];
-  snprintf(buf, sizeof(buf), "%02lu:%02lu",
-           (unsigned long)(sec / 60), (unsigned long)(sec % 60));
-  c.fillScreen(0);
-  txtCenter(c, SCR_W / 2, 86, buf, TF_HUGE);
-
-  // 两个描边按钮（避免大面积黑色填充造成残影）
-  c.drawRoundRect(12, 106, 84, 38, UI_RADIUS, 1);
-  txtCenter(c, 54, 130, s->running ? "暂停" : "开始", TF_MID);
-  c.drawRoundRect(104, 106, 84, 38, UI_RADIUS, 1);
-  txtCenter(c, 146, 130, "重置", TF_BODY);
-}
-
-static void* swCreate() { return new SwState(); }
-static void  swDestroy(void* p) { delete (SwState*)p; }
-
-static bool swToggle(SwState* s) {
-  if (s->running) {
-    s->accumMs = swElapsed(s, millis());
-    s->running = false;
-    s->lastSec = -1;
-  } else {
-    s->startMs = millis();
-    s->running = true;
-  }
-  return true;
-}
-
-static bool swEvent(void* p, const Event& e) {
-  SwState* s = (SwState*)p;
-  if (e.type == Event::KEY) return swToggle(s);
-  if (e.type == Event::TAP) {
-    if (e.y >= 104 && e.y <= 146) {
-      if (e.x >= 10 && e.x < 100) return swToggle(s);
-      if (e.x >= 100 && e.x < 192) {
-        s->running = false;
-        s->accumMs = 0;
-        s->lastSec = -1;
-        return true;
-      }
-    }
-    return false;
-  }
-  if (e.type == Event::TICK && s->running) {
-    int32_t sec = (int32_t)(swElapsed(s, millis()) / 1000);
-    if (sec == s->lastSec) return false;
-    s->lastSec = sec;
-    return true;
-  }
-  return false;
-}
-
-const App stopwatchApp = {
-  "stopwatch", swCreate, swDestroy, nullptr, nullptr,
-  swDraw, swEvent, 100
-};
+// 秒表已 ELF 化外置（store_src/stopwatch/，商店一键安装），固件侧不再内置；
+// 此处保留注释锚点防止后续误加回内置版本。
 
 // ============================== 电量 ==============================
 struct BattState { uint8_t pct = 0; uint16_t mv = 0; bool chg = false; };

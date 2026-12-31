@@ -232,13 +232,35 @@ def scan_source_text(text: str, filename: str = "") -> list[str]:
     if re.search(r"\bif\s*\(\s*!\s*r\.ok\s*\)\s*(?:\{\s*)?[^;]{0,60}keyPath\s*=\s*", code):
         hits.add("auth_cancel_clears_key")
 
-    # AP-02 私钥条件塌陷到密码回退
-    for line in code.splitlines():
-        if re.search(r"\bif\s*\(", line) and re.search(r"\bkeyPath\b", line) and "&&" in line and \
-                re.search(r"\bkeyLoaded\b|\bkey\.type\b|\bkey\.key\.type\b", line):
+    # AP-02 私钥条件塌陷到密码回退（函数体级确定性判定，收紧版）
+    # 三条件全满足才命中：① if 条件同时含 keyLoaded/key.type 与 keyPath；
+    # ② else 分支（或等效短路 ?: 右支）存在调用名含 pass/pwd 的密码路径；
+    # ③ 从 else 起到函数结束不含 return/REJECT/写 err/msg/notice/hint 的显式失败路径。
+    for fn_name, _s, _e, bc, _bw, _full in iter_functions_views(code, ws):
+        hit = False
+        if re.search(r"(?:connectWithKey|connectKey)\s*\([^;]{0,60}\)\s*:\s*\w+\.connect\s*\(", bc):
+            hit = True
+        if not hit and re.search(
+                r"\bkeyPath\b[^:?\n]*&&[^:?\n]*(?:\bkeyLoaded\b|\bkey\.type\b)[^\n]*\?[^\n]*:\s*\w*(?:pass|pwd)\w*\s*\(",
+                bc, re.I):
+            hit = True
+        if not hit:
+            for m in re.finditer(
+                    r"\bif\s*\(([^;{}]*\bkeyPath\b[^;{}]*)\)\s*"
+                    r"(?:\{[^{}]*\}\s*|[^;{}]*;\s*)?else\b", bc):
+                cond = m.group(1)
+                if not re.search(r"\bkeyLoaded\b|\bkey\.type\b|\bkey\.key\.type\b", cond):
+                    continue
+                tail = bc[m.end():]
+                if not re.search(r"\b\w*(?:pass|pwd)\w*\s*\(", tail, re.I):
+                    continue
+                if re.search(r"\breturn\b|\bREJECT\b|\b(?:err|msg|notice|hint)\s*=", tail):
+                    continue
+                hit = True
+                break
+        if hit:
             hits.add("ssh_silent_pass_fallback")
-    if re.search(r"(?:connectWithKey|connectKey)\s*\([^;]{0,60}\)\s*:\s*\w+\.connect\s*\(", code):
-        hits.add("ssh_silent_pass_fallback")
+            break
 
     # AP-03 ADB 配对码 <6 静默清空
     if re.search(r"\b(?:\w+->)?\w*PairCode\.length\(\)\s*<\s*6\s*\)\s*(?:\{\s*)?(?:\w+->)?\w*PairCode\s*=\s*", code):
@@ -300,11 +322,18 @@ def scan_source_text(text: str, filename: str = "") -> list[str]:
             re.search(r"fopen\([^;\n]*\.elf\"[^;\n]*\"[wa]", ws):
         hits.add("unverified_download_commit")
 
-    # AP-10 .part 失败裸 return false 不清理
+    # AP-10 .part 失败裸 return false 不清理（确定性白名单，收紧版）
+    # 豁免条件收紧为：(a) 对象前缀清理 fs.remove(/x.unlink(；(b) 清理实参含 part；
+    # (c) 同函数存在 rename(... .bak 事务模式。裸全局 remove(/unlink( 不再豁免。
     for fn_name, _s, _e, bc, bw, _full in iter_functions_views(code, ws):
         has_write_open = bool(re.search(r"\bopenWriteTrunc\s*\(", bc) or re.search(r"\b(?:fopen|open)\s*\([^;\n]*\.part", bw))
         if has_write_open and re.search(r"\breturn\s+false\s*;", bc):
-            if not re.search(r"cleanupPart|remove\s*\(|unlink\s*\(", bc):
+            whitelisted = (
+                re.search(r"\b[A-Za-z_]\w*\.(?:remove|unlink)\s*\(", bc) or
+                re.search(r"\b(?:remove|unlink)\s*\([^)]*\bpart", bc) or
+                re.search(r"\brename\s*\([^)]*\.bak", bc)
+            )
+            if not whitelisted:
                 hits.add("part_file_leak")
                 break
 

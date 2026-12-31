@@ -1,0 +1,11 @@
+{
+  "format_version": 1,
+  "id": "stopwatch",
+  "name": "秒表",
+  "version": "1.0.0",
+  "author": "activitized",
+  "description": "秒表：BOOT 单击开始/暂停，点按重置；原内置版外置化",
+  "entry": "act_module_entry",
+  "abi": 2,
+  "icon": "inline:.act.icon"
+}

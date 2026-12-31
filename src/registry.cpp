@@ -64,8 +64,7 @@ void AppRegistry::init() {
   add({"files",     "文件",     &filesApp,     IC_FILES,     4,  true,  false});
   add({"notes",     "笔记",     &notesApp,     IC_NOTES,     5,  true,  false});
   add({"reader",    "阅读",     &readerApp,    IC_READER,    6,  true,  false});
-  add({"calc",      "计算器",   &calcApp,      IC_CALC,      7,  true,  false});
-  add({"stopwatch", "秒表",     &stopwatchApp, IC_STOPWATCH, 8,  true,  false});
+  // calc/stopwatch 已 ELF 化外置（store/packages/calc|stopwatch.elf），slot 7/8 保留空洞不重排
   add({"battery",   "电量",     &batteryApp,   IC_BATTERY,   9,  true,  false});
   add({"wifi",      "网络",     &wifiApp,      IC_WIFI,      10, true,  false});
   add({"sync",      "对时",     &syncApp,      IC_SYNC,      11, true,  false});
@@ -86,4 +85,6 @@ void AppRegistry::init() {
   add({"asrcfg",    "语音设置", &asrCfgApp,    IC_VOICE,     23, false, false});
   // 原生 ELF 一次性确认运行页：不进 Launcher，不注册外部模块
   add({"elfrun",    "原生模块", &elfRunnerApp, IC_BOLT,      24, false, false});
+  // 驻留 ELF App 宿主 Activity：仅经 launcher 外置条目 Intent 进入（launcher=false）
+  add({"elfapp",    "外置应用", &elfAppApp,    IC_BOLT,      25, false, false});
 }

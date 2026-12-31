@@ -243,7 +243,33 @@ def test_compile_error_guard():
         "adbPushRemote 按钮与路径字符串应分离命名"
 
 
+def test_elf_apps_removal():
+    """本轮新增：内置计算器/秒表 ELF 化移除的静态同步断言。"""
+    apps_h = src("apps.h")
+    assert "calcApp" not in apps_h and "stopwatchApp" not in apps_h, \
+        "apps.h 仍声明 calcApp/stopwatchApp"
+    reg = src("registry.cpp")
+    assert '"calc"' not in reg and '"stopwatch"' not in reg, \
+        "registry.cpp 仍注册 calc/stopwatch"
+    ui = src("ui.cpp")
+    assert '{"calc"' not in ui and '{"stopwatch"' not in ui, \
+        "ui.cpp 名称表仍含 calc/stopwatch"
+    assert not os.path.exists(os.path.join(SRC, "apps_calc.cpp")), \
+        "apps_calc.cpp 应已删除"
+    misc = src("apps_misc.cpp")
+    assert "stopwatchApp" not in misc and "swElapsed" not in misc, \
+        "apps_misc.cpp 仍含秒表实现"
+    # elfapp 驻留宿主注册与 apps.h/registry/ui 三方一致
+    assert "extern const App elfAppApp;" in apps_h
+    assert re.search(r'"elfapp",\s*"外置应用",\s*&elfAppApp', reg)
+    # launcher 组合渲染契约（外置段）
+    launch = src("apps_launcher.cpp")
+    assert "appPkgsScan" in launch and "drawBitmap" in launch
+    assert 'Intent(IA_OPEN, "elfapp"' in launch
+
+
 if __name__ == "__main__":
+    test_elf_apps_removal()
     test_cnfont_consistency()
     test_icon_enum()
     test_ui_bounds()

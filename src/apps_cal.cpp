@@ -48,13 +48,13 @@ static void calDraw(void* p, Canvas& c) {
 static bool calEvent(void* p, const Event& e) {
   CalState* s = (CalState*)p;
   if (e.type == Event::KEY && s->step >= 3) {
-    mgr.pop();
+    mgr.finish(IntentResult());   // M2：走标准 finish 契约，不再绕过 onResult
     return true;
   }
   if (e.type != Event::TAP && e.type != Event::SWIPE) return false;
 
   if (s->step >= 3) {
-    mgr.pop();
+    mgr.finish(IntentResult());   // M2：走标准 finish 契约
     return true;
   }
 

@@ -131,8 +131,8 @@ def validate_meta_obj(meta: dict) -> dict:
         raise BuildStoreError("meta.entry 必须为 act_module_entry")
 
     abi = meta.get("abi")
-    if not isinstance(abi, int) or isinstance(abi, bool) or abi != 1:
-        raise BuildStoreError("meta.abi 必须为整数 1")
+    if not isinstance(abi, int) or isinstance(abi, bool) or not (1 <= abi <= 2):
+        raise BuildStoreError("meta.abi 必须为整数 1 或 2（与 act_meta 1..ACT_MODULE_API_VERSION 同步）")
 
     icon = meta.get("icon", "inline:.act.icon")
     if icon != "inline:.act.icon":

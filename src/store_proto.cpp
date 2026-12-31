@@ -777,14 +777,17 @@ bool storeInstallItem(const StoreItemMeta& item, const char* finalPkgUrl,
     }
     removePresent(fs, paths.part);
 
-    // 去重：本地文件大小、SHA-256、元数据均一致时不重复下载。
+    // 去重：本地文件大小、SHA-256 与内嵌元数据（id/version/name）全部一致时不重复下载。
+    // 任一不满足则不报错、直接落空走下方完整下载+校验路径（信息级遗留清零）。
     if (fs.exists(fs.ctx, paths.target) && fs.size(fs.ctx, paths.target) == (int64_t)item.size) {
       uint8_t d[32];
       uint32_t tot = 0;
       if (hashFsFile(fs, paths.target, d, tot)) {
         if (storeVerifyIntegrity(item.size, item.size, item.size, item.sha256Hex, d) == 0) {
           ActPkgMeta m;
-          if (checkHookMeta(hooks, paths.target, m) == STORE_OK && strEq(m.id, item.id)) {
+          if (checkHookMeta(hooks, paths.target, m) == STORE_OK &&
+              strEq(m.id, item.id) && strEq(m.version, item.version) &&
+              strEq(m.name, item.name)) {
             report.kind = STORE_INST_SAME;
             report.installedSize = item.size;
             report.err = STORE_OK;

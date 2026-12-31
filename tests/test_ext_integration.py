@@ -159,6 +159,11 @@ def _prepare_packages() -> Path:
     assert pos >= 0
     abi2[moff + pos:moff + pos + 7] = b'"abi":2'
 
+    abi3 = bytearray(abi2)
+    pos3 = bytes(abi3[moff:moff + msz]).find(b'"abi":2')
+    assert pos3 >= 0
+    abi3[moff + pos3:moff + pos3 + 7] = b'"abi":3'
+
     bad_machine = bytearray(v1_raw)
     struct.pack_into("<H", bad_machine, 18, 62)  # EM_X86_64
 
@@ -169,6 +174,7 @@ def _prepare_packages() -> Path:
         "mix_echo": mix_pkg,
         "meta_only": bytes(meta_only),
         "abi2": bytes(abi2),
+        "abi3": bytes(abi3),
         "bad_machine": bytes(bad_machine),
         "not_elf": b"NOT_AN_ELF_PAYLOAD_" + bytes(range(1, 80)),
         "bare": built["v1"][0].read_bytes(),
@@ -223,8 +229,8 @@ SCENARIOS = [
     "redirect_https_ok", "redirect_relative_ok", "redirect_http_reject", "redirect_too_many",
     "timeout", "half_body", "extra_1_byte", "flip_1bit", "index_size_wrong",
     "meta_id_mismatch", "meta_version_mismatch", "meta_name_mismatch",
-    "meta_only", "abi2", "bad_machine", "not_elf", "bare_no_meta",
-    "bad_index_matrix", "update_ok", "dedup_same",
+    "meta_only", "abi3", "abi2_ok", "bad_machine", "not_elf", "bare_no_meta",
+    "bad_index_matrix", "update_ok", "dedup_same", "dedup_version_differs",
     "upd_bad_sha", "upd_bad_size", "upd_write_fail", "upd_short_write_fail", "upd_close_fail",
     "part_open_fail", "upd_bak_rename_fail", "upd_commit_rename_fail", "upd_rollback_fail_cleanup",
     "sd_not_ready", "http_scheme_reject",
@@ -262,6 +268,7 @@ def test_posix_txn_and_store_faults():
     v1_expect = {
         "install_direct", "install_default_proxy", "install_backup_proxy",
         "redirect_https_ok", "redirect_relative_ok", "dedup_same",
+        "dedup_version_differs",
         "upd_bad_sha", "upd_bad_size", "upd_write_fail", "upd_short_write_fail", "upd_close_fail",
         "part_open_fail", "upd_bak_rename_fail", "upd_commit_rename_fail", "upd_rollback_fail_cleanup",
         "import_ok", "import_self_path",
@@ -287,7 +294,15 @@ def test_posix_txn_and_store_faults():
             m = re.search(r"^TARGET_SHA (\S+)$", proc.stdout, re.M)
             assert m, f"场景 {sc} 未输出 TARGET_SHA：{proc.stdout}"
             got = m.group(1)
-            want = v1_sha if sc in v1_expect else (v2_sha if sc in v2_expect else "MISSING")
+            if sc in v1_expect:
+                want = v1_sha
+            elif sc in v2_expect:
+                want = v2_sha
+            elif sc == "abi2_ok":
+                # ABI 放宽后 abi=2 合法入库：目标 = abi2 fixture 哈希
+                want = _sha((fix_dir / "abi2.bin").read_bytes())
+            else:
+                want = "MISSING"   # 失败场景无安装目标，harness 输出 TARGET_SHA MISSING"
             assert got == want, f"场景 {sc} 目标哈希不符：got={got} want={want}"
 
             # 外部来源文件未被破坏（C++ 已断言，Python 再独立核对）

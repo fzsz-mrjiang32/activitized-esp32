@@ -270,6 +270,7 @@ def build_case_table(tc: dict) -> list[dict]:
     unexp = build_module(tc, "mod_unexported.c")
     spin = build_module(tc, "mod_spin.c")
     oob = build_module(tc, "mod_oob.c")
+    findsym = build_module(tc, "mod_findsym.c")
 
     for label, blob in (("basic", basic), ("globals", glob), ("host_api", host)):
         lay = elf_layout(blob)
@@ -507,6 +508,14 @@ def build_case_table(tc: dict) -> list[dict]:
     # 自定义 ElfLimits 调用前门禁（max_arg_bytes / min_stack_free_bytes）及 elfRun 透传
     add("custom_limits_enforced", basic, 9)
 
+    # elfFindSymbol 正反例（T1 ABI v2）：入口函数命中、数据符号/未定义名字被过滤
+    lay_fs = elf_layout(findsym)
+    probe = [s for s in lay_fs["syms"]
+             if s["name"] == "g_findsym_probe_data" and s["shndx"] != 0]
+    assert probe and (probe[0]["info"] & 0x0F) == 1, \
+        "mod_findsym 必须在 dynsym 中导出已定义的 STT_OBJECT 数据符号"
+    add("findsym", findsym, 10)
+
     # 解析/加载模糊输入自检（不调用随机变异后的机器码入口）
     add("fuzz", glob, 8, expected_rc=103)
 
@@ -715,7 +724,7 @@ def test_elf_loader() -> None:
     pos_cases = [c for c in cases if c["expected_err"] == 0 and c["mode"] in (0, 1, 2)
                  and c["name"] not in ("spin", "oob")]
     neg_cases = [c for c in cases if c["mode"] in (3, 6, 7)]
-    self_cases = [c for c in cases if c["mode"] in (4, 5, 8, 9)]
+    self_cases = [c for c in cases if c["mode"] in (4, 5, 8, 9, 10)]
     assert len(pos_cases) >= 8 and len(neg_cases) >= 25
 
     for c in pos_cases:
@@ -737,6 +746,11 @@ def test_elf_loader() -> None:
             r = parse_kv_line([ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")][0])
             assert int(r["live"]) == 0 and int(r["canary"]) == 1, r
             print(f"[elftest] 自检 PASS {c['name']}: 自定义 min_stack_free_bytes/max_arg_bytes 与 elfRun 透传生效")
+        elif c["mode"] == 10:
+            r = parse_kv_line([ln for ln in proc.stdout.splitlines() if ln.startswith("RESULT ")][0])
+            assert int(r["live"]) == 0 and int(r["canary"]) == 1, r
+            assert "FINDSYM_OK entry_match=1 data_rejected=1 missing_null=1 live=0" in proc.stdout, proc.stdout
+            print(f"[elftest] 自检 PASS {c['name']}: elfFindSymbol 入口命中/数据符号过滤/未知名字为空")
         else:
             print(f"[elftest] 自检 PASS {c['name']}")
 
