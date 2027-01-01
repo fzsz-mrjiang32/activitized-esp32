@@ -1,4 +1,4 @@
-# Activitized ePaper
+# DroidLike
 
 运行在 Waveshare ESP32-S3-Touch-ePaper-1.54 (V2)（200×200 黑白墨水屏、FT6336 触摸、BOOT/PWR 双按键、ES8311 音频、SD_MMC）上的轻量微系统。开机全刷建立基线，日常局刷约 0.3s；关机走完整全刷波形并等 BUSY 完成再断电。
 
